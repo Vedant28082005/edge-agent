@@ -40,6 +40,7 @@ DRAFT7 = "http://json-schema.org/draft-07/schema#"
 TOOL_CODES = {"set_state": "s", "read_sensor": "r", "get_state_ep": "g", "get_state_room": "gr",
               "list_devices": "l", "run_scene": "n"}
 CODE_TOOLS = {v: k for k, v in TOOL_CODES.items()}
+CHAT_CODE = "chat"                                   # (S15 C1, flag sched.chat_route) a decision, not a tool
 
 
 def _tuple(code: str, *items: dict) -> dict:
@@ -56,7 +57,7 @@ SAY_CHARS_PER_TOKEN = 4
 
 
 def build_plan_schema(reg: DeviceRegistry, aliases: AliasMap, scene_names: tuple[str, ...] | None = None,
-                      say_tokens: int = 0) -> dict:
+                      say_tokens: int = 0, chat: bool = False) -> dict:
     """`say_tokens` > 0 (S14) additionally lets the array carry ONE short string next to (or instead of) the call tuples:
     `[calls...]`, `["text"]` or `[calls..., "text"]`, the string capped at about that many tokens. 0 keeps the S8i
     calls-only grammar byte for byte."""
@@ -89,6 +90,8 @@ def build_plan_schema(reg: DeviceRegistry, aliases: AliasMap, scene_names: tuple
         scene_names = reg.scene_names()              # from list_devices.scenes (already scoped for a scoped view)
     scene = {"enum": list(scene_names)} if scene_names else {"type": "string", "pattern": SCENE_RE.pattern, "maxLength": 48}
     variants.append(_tuple(TOOL_CODES["run_scene"], scene))
+    if chat:                                         # (S15 C1) the model's way to say "this is not a device request": [["chat"]]
+        variants.append(_tuple(CHAT_CODE))
     if say_tokens > 0:
         variants.append({"type": "string", "maxLength": say_tokens * SAY_CHARS_PER_TOKEN})
         return {"$schema": DRAFT7, "type": "array", "maxItems": MAX_CALLS + 1, "items": {"anyOf": variants}}
@@ -160,11 +163,16 @@ AMBIENT_WORDS: dict[str, tuple[str, int]] = {
 AMBIENT_DOMAIN_TYPE = {"light": "light", "temp": "thermostat", "air": "fan"}
 
 
-def ambient_domain_devices(reg: DeviceRegistry, domain: str) -> list:
+def ambient_domain_devices(reg: DeviceRegistry, domain: str, direction: int | None = None, wide: bool = False) -> list:
     """Live devices that can answer a complaint in this domain (used both to size the ambiguity and, by the
-    caller, to name real devices in a clarifying question)."""
+    caller, to name real devices in a clarifying question). `wide` (S15 C4, flag sched.chat_route): "too hot" is also answered by
+    a fan that has a power switch, next to the thermostats; "too cold" only by a thermostat."""
     typ = AMBIENT_DOMAIN_TYPE.get(domain)
-    return [d for d in reg.devices.values() if d.type == typ] if typ else []
+    devs = [d for d in reg.devices.values() if d.type == typ] if typ else []
+    if wide and domain == "temp" and direction is not None and direction < 0:
+        devs += [d for d in reg.devices.values() if d.type == "fan" and d.cap("power") is not None
+                 and d.cap("power").kind == "actuator" and d.cap("power").type == "bool"]
+    return devs
 
 
 # A short confirmation reply to a pending clarifying question (e.g. "Did you mean the Bedroom light?") -- never
@@ -252,6 +260,11 @@ def ambient_default_call(domain: str, direction: int, d) -> dict | None:
             return {"tool": "set_state", "args": {"endpoint_id": d.endpoint_id, "capability": "power", "value": direction > 0}}
         return None
     if domain == "temp":
+        if d.type == "fan":                                   # (S15) only offered for "too hot": the fan on
+            c = d.cap("power")
+            if c is not None and c.kind == "actuator" and c.type == "bool" and direction < 0:
+                return {"tool": "set_state", "args": {"endpoint_id": d.endpoint_id, "capability": "power", "value": True}}
+            return None
         c = d.cap("mode")
         if c is not None and c.kind == "actuator" and c.type == "enum" and {"heat", "cool"} <= set(c.values or ()):
             return {"tool": "set_state", "args": {"endpoint_id": d.endpoint_id, "capability": "mode",

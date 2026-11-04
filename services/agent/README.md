@@ -168,3 +168,36 @@ without a read, numbers and on/off/locked/open polarity match). `sched.natural_r
 read-only answers from the read results and streams it as `token` events (checked by `reply.phrase_verdict`, else the agent text).
 `sched.say_in_plan` (default `false`) lets the plan array carry a `say` string; per-model switch. Any `say` must also be a clean sentence (>=3 words, no brackets/quotes, no bare alias or tool code, terminal punctuation) or the agent text / capability line is used; a hello/thanks turn never runs a read.
 Each trace records `route_mode`, `text_source` (`model`|`agent`) and `say_verdict`.
+
+## S15 flags (all default off, config-only: `agent.json` `sched`, restart to change)
+
+- `sched.deterministic_fixes`: room/house scope commands ("turn off everything in the bedroom"), `risk: confirm` devices left out of
+  group actions, "which one do you mean?" for a singular reference that matches several devices (answered without the model),
+  "which devices are on" listing only those, curtain/blind/shade as the cover.
+- `sched.generated_prompt`: the planner prompt is a fixed template (`roster.TEMPLATE`) plus a roster generated from the live registry
+  (`roster.py`: alias|name|room|type|capabilities, sanitised labels, no endpoint ids). The roster hash is in every trace
+  (`roster_hash`); a registry change rebuilds it and re-warms the prefix cache in the background; a plan made against an outdated
+  roster that names a device or scene that no longer exists is rejected and re-planned once. Above 20 devices the prefix holds a summary
+  and each turn lists the devices the message points at. JSON format only; not combined with `say_in_plan`.
+- Prompt size: `python tools/measure_prompt.py [--gguf MODEL.gguf | --llama http://HOST:8080]` ([est], offline [measured-proxy] with a
+  Qwen GGUF's vocabulary, or real `/tokenize` + cold/warm prefill from a running llama-server).
+- `sched.chat_route` (needs `generated_prompt`; `chat_max_tokens`, default 40): the planner may answer `[["chat"]]` for a message that is
+  not a device request. One unconstrained call follows whose messages are the planner's own request + `[["chat"]]` + a short chat
+  instruction, so the system message (template + roster) is byte-identical and the server evaluates only that tail; the next planner turn
+  finds its prefix cached. The text must pass `reply.say_verdict`, else the capability line (from the real device types) is used.
+  "yes"/"thanks" alone are answered without the model and never execute; a comfort phrase ("I'm hot", "too dark") ends in one proposal
+  ("Want me to turn on Lamp?", a "yes" executes it) or one question, never a silent action. Trace fields: `decision` (act|chat),
+  `roster_hash`, `prompt_eval_tokens` (prompt tokens the server evaluated, llama `prompt_n`), `cache_hit_tokens` (reused, `cache_n`),
+  `steps` (per LLM call: step, prompt_n, cache_n, predicted_n, ms) and `stage_ms.chat_ms`.
+- Live-test fixes (same flags): with `generated_prompt` the planner request is `[system, user]` only: history and summary are replaced by one
+  compact `Context: last devices: e3 Fan; last action: turned on; asked: ...` line (kept in memory per user+session, 15 min), so the tail after the
+  cached prefix is about 15-40 tokens instead of ~150. The chat call sends the same system message plus ONE user message that begins
+  `Chat reply: plain words, no JSON.`; the raw chat text is in the trace (`chat_raw`; a JSON-looking reply is `say_verdict: chat_json`).
+  `deterministic_fixes` also adds `status` to the default hybrid `fast_intents` (an explicit `fast_intents` is respected), de-duplicates
+  and labels same-named devices, re-asks (at most twice) when a reply to "Which one do you mean?" matches no option, and the turn after an
+  unanswered clarification may not execute a model-planned write. With `chat_route`, "too hot" is answered by a fan as well as a thermostat.
+- `sched.compact_json` (default off): the plan grammar allows no optional whitespace (`[["s","e1","power",true]]`, not `[[ "s", "e1", ... ]]`), 2-6
+  fewer decoded tokens per plan [measured-proxy]. llama.cpp's own json_schema converter always allows whitespace, so this forces
+  `constraint_backend: gbnf` (our GBNF in the `grammar` field; gate: `tests/test_llama_real.py`). Every trace now also carries `s15`
+  (the four S15 flags it ran with) and `req_id`, which `tools/eval` uses; see `tools/eval/README.md`.
+

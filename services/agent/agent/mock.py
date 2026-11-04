@@ -316,6 +316,9 @@ class ScriptedLLM:
         self.requests: list[list[dict]] = []
         self._prev = ""
         self.delay = 0.0
+        self.chat_mode = False                          # (S15) answer greetings / thanks / "who are you" with [["chat"]]
+        self.chat_text = "Hi! I can help with your lights and fans."   # str | callable(messages): the unconstrained chat reply
+        self.registry = None                            # (S15) set by a test when the prompt's roster carries no endpoint ids
         self.script: list[tuple[str, Any]] = []         # optional overrides: (regex on user text, reply dict|callable)
         self.emit_say = False                           # (S14) put the reply's "say" into the wire array next to the calls
         self.phrase = None                              # (S14) optional callable(facts, question) -> str for stream_text
@@ -324,10 +327,13 @@ class ScriptedLLM:
     async def complete(self, messages: list[dict], schema: dict | None, max_tokens: int | None = None,
                        repeat_penalty: float | None = None) -> LlmResult:
         self.requests.append(messages)
+        aliases = self._aliases(messages)               # as the model saw them: a registry change mid-request must not renumber
         if self.delay:
             await asyncio.sleep(self.delay)
+        if messages and messages[-1]["role"] == "user" and messages[-1]["content"].startswith("Chat reply:"):
+            ct = self.chat_text(messages) if callable(self.chat_text) else self.chat_text      # (S15 C2) the unconstrained chat call
+            return LlmResult(ct, self._timings(messages, ct), "stop")
         reply = self.respond(messages)
-        aliases = self._aliases(messages)
         tuples = [t for t in (encode_call(c, aliases) for c in reply.get("calls", [])) if t is not None]
         import jsonschema
         if self.constrained and schema is not None:
@@ -335,6 +341,13 @@ class ScriptedLLM:
                 jsonschema.validate(tuples, schema)
             except jsonschema.ValidationError:
                 tuples = []
+        if reply.get("chat"):                                            # (S15 C1) the model's [["chat"]] decision
+            tuples = [["chat"]]
+            if self.constrained and schema is not None:
+                try:
+                    jsonschema.validate(tuples, schema)
+                except jsonschema.ValidationError:
+                    tuples = []                                          # the grammar has no chat variant (sched.chat_route off)
         if self.emit_say and reply.get("say"):
             tuples = [*tuples, reply["say"]]
             if self.constrained and schema is not None:
@@ -343,12 +356,16 @@ class ScriptedLLM:
                 except jsonschema.ValidationError:
                     tuples = tuples[:-1]               # the grammar has no `say` string (route_mode rules_first)
         content = json.dumps(tuples, separators=(",", ":"))
+        return LlmResult(content, self._timings(messages, content))
+
+    def _timings(self, messages: list[dict], content: str) -> dict:
+        """llama-server's shape: `prompt_n` = prompt tokens EVALUATED this request, `cache_n` = prompt tokens reused from the
+        single slot's cache (the longest common prefix with the previous request, however the two diverge afterwards)."""
         cur = "".join(f"<{m['role']}>{m['content']}\n" for m in messages)
         common = os.path.commonprefix([self._prev, cur]) if self._prev else ""
         pn, cn = est_tokens(cur), est_tokens(common)
         self._prev = cur
-        return LlmResult(content, {"prompt_n": pn, "cache_n": cn, "prompt_ms": (pn - cn) * 10.0,
-                                   "predicted_n": est_tokens(content)})
+        return {"prompt_n": max(pn - cn, 1), "cache_n": cn, "prompt_ms": max(pn - cn, 1) * 10.0, "predicted_n": est_tokens(content)}
 
     async def stream_text(self, messages: list[dict], max_tokens: int):
         """(S14) Stand-in for LlmClient.stream_text: phrases the facts of a read-answer prompt, word by word."""
@@ -370,6 +387,8 @@ class ScriptedLLM:
         for pat, rep in self.script:
             if re.search(pat, text, re.I):
                 return rep(messages) if callable(rep) else rep
+        if self.chat_mode and re.search(r"^(hi|hello|hey|good (morning|evening|night)|how are you|tell me a joke|what can you do|who are you)\b", text.strip(), re.I):
+            return {"calls": [], "chat": True}
         if self.emit_say:
             if re.search(r"^(hi|hello|hey)\b", text.strip(), re.I):
                 return {"calls": [], "say": "Hi! Tell me what to turn on or off."}
@@ -425,18 +444,18 @@ class ScriptedLLM:
     def _set(d, cap, val, say) -> dict:
         return {"calls": [{"tool": "set_state", "args": {"endpoint_id": d[0], "capability": cap, "value": val}}], "say": say}
 
-    @staticmethod
-    def _devices(messages: list[dict]) -> list[tuple]:
+    def _devices(self, messages: list[dict]) -> list[tuple]:
         out = {}
         for m in messages:
             for ln in m["content"].splitlines():
                 mm = _DEV.match(ln)
                 if mm:
                     out[mm.group(2)] = mm.groups()[1:]      # (ep, name, room, type, tags): the alias column is dropped
+        if not out and self.registry is not None:       # (S15) the generated roster has no id column: read the registry itself
+            return [(d.endpoint_id, d.name, d.room, d.type, ",".join(d.tags)) for d in self.registry.devices.values()]
         return list(out.values())
 
-    @staticmethod
-    def _aliases(messages: list[dict]) -> AliasMap:
+    def _aliases(self, messages: list[dict]) -> AliasMap:
         """Read back the SAME alias|id lines the real model would see this turn, so the mock encodes calls to the
         compact wire format exactly as a real model constrained to its own prompt would have to."""
         to_alias, to_ep = {}, {}
@@ -446,6 +465,9 @@ class ScriptedLLM:
                 if mm:
                     to_alias[mm.group(2)] = mm.group(1)
                     to_ep[mm.group(1)] = mm.group(2)
+        if not to_alias and self.registry is not None:
+            from .aliases import build_aliases
+            return build_aliases(self.registry)
         return AliasMap(to_alias, to_ep)
 
     @staticmethod

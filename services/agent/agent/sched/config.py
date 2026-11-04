@@ -71,7 +71,7 @@ def normalise_nodes(data: dict | None) -> dict:
 
 ROUTE_MODES = ("hybrid", "llm_first", "rules_first")
 FAST_INTENTS = ("command", "set_value", "compound", "relative", "status", "list", "identity", "ambient")
-HYBRID_FAST_INTENTS = ("command", "set_value", "compound")
+HYBRID_FAST_INTENTS = ("command", "set_value", "compound", "identity")
 
 
 @dataclass
@@ -84,6 +84,20 @@ class SchedConfig:
     say_in_plan: bool = False               # the plan array may carry a `say` string (per-model test; off = calls-only grammar)
     say_max_tokens: int = 25                # the model's optional `say` (grammar-bounded to ~4 chars per token)
     read_reply_max_tokens: int = 30
+    # S15 flags (all default OFF = the behaviour before S15). deterministic_fixes: room/group scope commands, "ask which
+    # one" on a singular ambiguous reference in every path, deterministic clarification answers, single-synonym
+    # confidence (A1-A4)
+    deterministic_fixes: bool = False
+    # (S15 B) the planner prompt is a fixed template + a roster generated from the live registry (see roster.py). Config-only.
+    generated_prompt: bool = False
+    # (S15 C) the planner may answer [["chat"]] for a message that is not a device request; one short unconstrained reply then
+    # follows on the SAME cached prefix. Needs generated_prompt. Config-only.
+    chat_route: bool = False
+    chat_max_tokens: int = 40
+    # (S15 D) the plan grammar allows no optional whitespace, so the model decodes `[["s","e1","power",true]]`, not `[[ "s", "e1", ... ]]`
+    # (about 8 tokens fewer on a two-call plan). llama.cpp's own json_schema converter always allows whitespace, so this sends our
+    # GBNF in the `grammar` field (constraint_backend is forced to gbnf). The GBNF path is covered by tests/test_llama_real.py.
+    compact_json: bool = False
     # ablation switches
     fast_path: bool = True
     router: bool = True
@@ -117,15 +131,21 @@ class SchedConfig:
             if k not in known:
                 raise ValueError(f"unknown sched config key: {k}")
             setattr(cfg, k, v)
+        if cfg.deterministic_fixes and "fast_intents" not in (data or {}):
+            cfg.fast_intents = [*HYBRID_FAST_INTENTS, "status"]      # (S15) "which devices are on" answered from the registry, no LLM
         cfg.nodes = normalise_nodes(cfg.nodes)
         if cfg.route_mode not in ROUTE_MODES:
             raise ValueError(f"sched.route_mode must be one of {', '.join(ROUTE_MODES)}")
         if not isinstance(cfg.fast_intents, list) or not set(cfg.fast_intents) <= set(FAST_INTENTS):
             raise ValueError(f"sched.fast_intents must be a list drawn from {', '.join(FAST_INTENTS)}")
-        for k in ("say_max_tokens", "read_reply_max_tokens"):
+        if cfg.compact_json:
+            cfg.constraint_backend = "gbnf"
+        if cfg.chat_route and not cfg.generated_prompt:
+            raise ValueError("sched.chat_route needs sched.generated_prompt (the chat call shares the generated prefix)")
+        for k in ("say_max_tokens", "read_reply_max_tokens", "chat_max_tokens"):
             if isinstance(getattr(cfg, k), bool) or not isinstance(getattr(cfg, k), int) or not 1 <= getattr(cfg, k) <= 256:
                 raise ValueError(f"sched.{k} must be an integer 1..256")
-        for k in ("natural_read_replies", "say_in_plan"):
+        for k in ("natural_read_replies", "say_in_plan", "deterministic_fixes", "generated_prompt", "chat_route", "compact_json"):
             if not isinstance(getattr(cfg, k), bool):
                 raise ValueError(f"sched.{k} must be a boolean")
         if cfg.constraint_backend not in ("json_schema", "gbnf"):
@@ -150,6 +170,11 @@ class SchedConfig:
         return self.say_in_plan and self.route_mode != "rules_first"
 
     ABLATION = ("fast_path", "router", "constrained_decoding", "prefix_cache")
+    S15_TRACE_FLAGS = ("deterministic_fixes", "generated_prompt", "chat_route", "compact_json")     # recorded in every trace
+    S15_FLAGS = ("deterministic_fixes",)           # runtime-switchable too (eval baseline vs new), kept out of `flags()`
 
     def flags(self) -> dict:
         return {k: getattr(self, k) for k in self.ABLATION}
+
+    def s15_flags(self) -> dict:
+        return {k: getattr(self, k) for k in self.S15_TRACE_FLAGS}
