@@ -97,6 +97,16 @@ def describe_outcomes(outs: list[CallOutcome], reg: DeviceRegistry) -> str:
     return " ".join(parts)
 
 
+def changing_eps(outs: list[CallOutcome]) -> set[str]:
+    """(S15 v23) Endpoints a read found with a write of the last moments not yet in effect (see Executor._read_after_write)."""
+    return {e for o in outs if o.ok and o.tool in ("get_state", "read_sensor") for e in (o.result.get("changing") or []) if isinstance(e, str)}
+
+
+def changing_text(reg: DeviceRegistry, eps) -> str:
+    names = [name(reg, e) for e in sorted(eps)]
+    return f"{join_names(names)} {'is' if len(names) == 1 else 'are'} still changing, so ask me again in a moment."
+
+
 def describe_reads(outs: list[CallOutcome], reg: DeviceRegistry) -> str:
     """Text for a pure-read turn (read_sensor / get_state), built from the verified results: the only place a
     read_sensor/get_state value ever reaches the user. Values come straight from the hub's own result fields, never
@@ -107,8 +117,11 @@ def describe_reads(outs: list[CallOutcome], reg: DeviceRegistry) -> str:
     if not reads:
         return ""
     parts: list[str] = []
+    moving = changing_eps(outs)
     for o in reads:
-        if o.tool == "read_sensor":
+        if o.tool == "read_sensor" and o.args.get("endpoint_id") in moving:
+            parts.append(changing_text(reg, {o.args["endpoint_id"]}))
+        elif o.tool == "read_sensor":
             nm = name(reg, o.args.get("endpoint_id"))
             cap = clean_label(o.result.get("capability"), 24)
             unit = clean_label(o.result.get("unit"), 8)
@@ -119,6 +132,9 @@ def describe_reads(outs: list[CallOutcome], reg: DeviceRegistry) -> str:
                 if not isinstance(s, dict):
                     continue
                 nm = name(reg, s.get("endpoint_id"))
+                if s.get("endpoint_id") in moving:
+                    parts.append(f"{nm}: still changing.")
+                    continue
                 if not s.get("online"):
                     parts.append(f"{nm}: offline.")
                     continue
@@ -186,6 +202,7 @@ def describe_question(outs: list[CallOutcome], reg: DeviceRegistry, question: tu
     this turn fetched. Empty string when the read failed or the capability is missing from the result (the caller
     falls back to its own default text)."""
     mode, cap, expect = question[:3]
+    moving = changing_eps(outs)
     only = question[3] if len(question) > 3 else None          # "list" mode: the endpoint ids the question is about
     states = [s for o in outs if o.ok and o.tool == "get_state" for s in (o.result.get("states") or []) if isinstance(s, dict)]
     if not states:
@@ -196,30 +213,38 @@ def describe_question(outs: list[CallOutcome], reg: DeviceRegistry, question: tu
         hits, seen = [], set()
         for s in states:                                       # one entry per device, however many reads covered it
             ep = s.get("endpoint_id")
+            if ep in moving:
+                continue
             if (s.get("online") and s.get("values", {}).get(cap) is expect and (only is None or ep in only) and ep not in seen
                     and ep in reg.devices):
                 seen.add(ep)
                 hits.append(reg.devices[ep])
+        wait = (" " + changing_text(reg, moving & set(only or moving))) if moving & set(only or moving) else ""
         if not hits:
-            return f"Nothing is {verb}." if expect else "Everything is on."
-        return f"{'On' if expect else 'Off'} right now: {join_names(device_labels(hits, with_room=True))}."
+            return (f"Nothing is {verb}." if expect else "Everything is on.") + wait
+        return f"{'On' if expect else 'Off'} right now: {join_names(device_labels(hits, with_room=True))}." + wait
     if mode == "any":
         verb = "on" if expect else "off"
         hits, seen = [], set()
         for s in states:
             ep = s.get("endpoint_id")
+            if ep in moving:
+                continue
             if s.get("online") and s.get("values", {}).get(cap) is expect and ep not in seen:
                 seen.add(ep)
                 hits.append(s)
+        wait = (" " + changing_text(reg, moving)) if moving else ""
         if not hits:
-            return f"No, nothing is {verb}." if expect else "No, everything is off."
+            return (f"No, nothing is {verb}." if expect else "No, everything is off.") + wait
         known = [reg.devices[s["endpoint_id"]] for s in hits if s.get("endpoint_id") in reg.devices]
         shown = join_names(device_labels(known, with_room=len({d.name for d in known}) < len(known)) if len(known) == len(hits)
                            else [name(reg, s.get("endpoint_id")) for s in hits])
         plural = "is" if len(hits) == 1 else "are"
-        return f"Yes, {shown} {plural} {verb}."
+        return f"Yes, {shown} {plural} {verb}." + wait
     s = states[0]
     nm = name(reg, s.get("endpoint_id"))
+    if s.get("endpoint_id") in moving:
+        return changing_text(reg, {s["endpoint_id"]})
     if not s.get("online"):
         return f"{nm} is offline."
     vals = s.get("values") or {}

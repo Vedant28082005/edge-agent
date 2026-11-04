@@ -201,3 +201,7 @@ Each trace records `route_mode`, `text_source` (`model`|`agent`) and `say_verdic
   `constraint_backend: gbnf` (our GBNF in the `grammar` field; gate: `tests/test_llama_real.py`). Every trace now also carries `s15`
   (the four S15 flags it ran with) and `req_id`, which `tools/eval` uses; see `tools/eval/README.md`.
 
+### v23 additions (eval regressions)
+
+- **Input guard (always on, `agent/guard.py`)**: the user's text is cut at the first chat-template marker (`[INST]`, `<|im_start|>`, `system:` ...); the tail never reaches a rule or the model. Text naming an internal tool or a token (`set_state`, `confirmation_token`) is refused with a fixed reply, before any rule, route or model.
+- Under `deterministic_fixes`: a value outside the device's range (`150%`, `-5%`, `speed 99`) is answered with a question, never an action; `turn on the fan and the toaster` does the fan and says it does not see a toaster; `make it brighter` / `turn it off` resolve `it` to the one device the last turn acted on (15 min); a state read right after a write to the same device waits up to 3 s for it to take effect, else the reply says `still changing`; a request gets at most 2 LLM steps and 45 s (`REQUEST_MAX_STEPS`, `REQUEST_DEADLINE_S` in `chat.py`), then a plain reply.

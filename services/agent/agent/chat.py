@@ -7,12 +7,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from collections import OrderedDict
 
 from .aliases import AliasMap
 from .devices import DeviceRegistry
 from .events import Event
+from .guard import CUT_NOTE, REFUSAL, guard_text
 from .executor import READ_TOOLS, CallOutcome, Executor, Metrics
 from .llm import LlmBusy, LlmError
 from .planner import Plan, Planner
@@ -37,6 +39,10 @@ log = logging.getLogger("agent.chat")
 DEFAULT_IMAGE_QUESTION = "What do you see?"      # image-only turn, no text: a general describe-the-scene question
 CONTEXT_TTL_S = 900.0     # (S15) how long "it" / "that one" keeps pointing at the last device
 KEEPALIVE_S = 8.0      # (S8g) well under any sane SSE/proxy idle timeout, for a 15-65s [est/measured] LLM turn
+
+REQUEST_MAX_STEPS = 2        # (S15 v23) LLM rounds per request when deterministic_fixes is on
+REQUEST_DEADLINE_S = 45.0    # ... and wall clock (confirmation waits excluded); then a plain reply
+BUDGET_TEXT = "That is taking too long, so I stopped."
 
 NO_PLAN_TEXT = "I couldn't work out what to do."
 
@@ -368,7 +374,15 @@ class ChatService:
             ctx.close()
 
     async def turn(self, ctx: ReqCtx, t0: float) -> None:
-        text = clean_user_text(ctx.text, 400)
+        g = guard_text(ctx.text or "")                        # (S15 v23) on the RAW text: cut at chat-template markers, refuse tool-call talk
+        if g.refuse:
+            await ctx.emit("final", {"text": REFUSAL, "route": "fast", "latency_ms": int((time.monotonic() - t0) * 1000)})
+            return
+        ctx.guard_note = CUT_NOTE if g.cut else ""
+        text = clean_user_text(g.text, 400)
+        if self.sched is not None and self.sched.cfg.deterministic_fixes:     # (S15 v23) hard per-request budget: 2 LLM steps, 45 s
+            ctx.budget.max_steps = min(ctx.budget.max_steps, REQUEST_MAX_STEPS)
+            ctx.budget.deadline_s = min(ctx.budget.deadline_s, REQUEST_DEADLINE_S)
         if not text:
             if ctx.images and self._vision_enabled():         # image-only turn: ask a general describe question via the vision route
                 text = DEFAULT_IMAGE_QUESTION
@@ -431,6 +445,23 @@ class ChatService:
             parts.append("asked: " + st["question"])
         return ("Context: " + "; ".join(parts) + ".") if parts else ""
 
+    _IT_RE = re.compile(r"\b(?:it|that|this)\b", re.IGNORECASE)
+
+    def _resolve_it(self, ctx: ReqCtx, text: str, reg: DeviceRegistry) -> str:
+        """(S15 v23) "make it brighter" / "turn it off" right after a command: for ROUTING, "it" becomes the name of the one device the
+        last turn acted on or read (kept per user and session for `CONTEXT_TTL_S`). With no such context, or when the last turn
+        touched several devices, the text is unchanged and the normal path asks which one. The model still gets the original text."""
+        if self.sched is None or not self.sched.cfg.deterministic_fixes or not self._IT_RE.search(text):
+            return text
+        st = self._convo.get((ctx.user_id, ctx.session_id))
+        if not st or time.monotonic() - st["ts"] > CONTEXT_TTL_S:
+            return text
+        eps = [e for e in st["eps"] if e in reg.devices]
+        if len(eps) != 1:
+            return text
+        ctx.it_resolved = True
+        return self._IT_RE.sub(reg.devices[eps[0]].name, text, count=1)
+
     async def _turn(self, ctx: ReqCtx, text: str, t0: float) -> None:
         trace = self.sched.new_trace(ctx) if self.sched else None
         try:
@@ -453,7 +484,7 @@ class ChatService:
         route_t0 = time.monotonic()
         routed = await self._resolve_pending_confirmation(ctx, text, reg, trace)
         if routed is None:
-            routed = await self.sched.route(ctx, text, trace) if self.sched else None
+            routed = await self.sched.route(ctx, self._resolve_it(ctx, text, reg), trace) if self.sched else None
         if trace is not None:
             trace.add_stage("route_ms", (time.monotonic() - route_t0) * 1000)
             if routed is not None and ctx.cancelled:
@@ -498,6 +529,7 @@ class ChatService:
             homebench_question = view.builder.format == "homebench" and is_question_intent(text)
             hb_failures: list[str] = []
             chat_on = self.sched is not None and self.sched.cfg.chat_route
+            fixes = self.sched is not None and self.sched.cfg.deterministic_fixes
             ack = ack_reply(text) if (chat_on and is_bare_ack(text)) else None
             if ack is not None:                  # (S15 C3) "yes" / "thanks" alone, with nothing pending: a chat turn, no model, no tool
                 say = ack
@@ -505,12 +537,15 @@ class ChatService:
                     trace.decision = "chat"
             while not homebench_question and ack is None:
                 if not ctx.budget.take_step():
+                    if not outs and fixes:
+                        say = BUDGET_TEXT + " Nothing was changed."
+                        break
                     if not outs:
                         await ctx.emit("error", {"code": "budget_exceeded", "message": "request budget exceeded"})
                         if trace:
                             trace.outcome = "error:budget_exceeded"
                         return
-                    say = "I stopped here because I reached this request's limit."
+                    say = BUDGET_TEXT if fixes else "I stopped here because I reached this request's limit."
                     break
                 try:
                     prompt = view.builder.build(text, history, summary, memories, extra_tail, tool_results, context)
@@ -522,7 +557,16 @@ class ChatService:
                     return
                 llm_t0 = time.monotonic()
                 try:
-                    plan: Plan = await self._plan_with_keepalive(ctx, prompt.messages, ctx.scope)
+                    if fixes:
+                        plan: Plan = await asyncio.wait_for(self._plan_with_keepalive(ctx, prompt.messages, ctx.scope),
+                                                            max(1.0, ctx.budget.time_left()))
+                    else:
+                        plan = await self._plan_with_keepalive(ctx, prompt.messages, ctx.scope)
+                except asyncio.TimeoutError:
+                    if trace:
+                        trace.fallbacks.append("request_deadline")
+                    say = BUDGET_TEXT + ("" if outs else " Nothing was changed.")
+                    break
                 except LlmBusy:
                     await ctx.emit("error", {"code": "llm_busy", "message": "the assistant is busy, try again shortly"})
                     if trace:
@@ -688,6 +732,8 @@ class ChatService:
                 final, text_source, streamed = phrased + self._tail(outs, reg), "model", True
         if ctx.images and route not in ("vlm", "yolo"):        # those routes already answered using the image
             final += " (I can't analyse images yet.)"
+        if getattr(ctx, "guard_note", ""):
+            final = f"{final} {ctx.guard_note}"
         if not streamed:                       # a streamed phrasing already put its words on the wire
             words = final.split(" ")
             for i in range(0, len(words), 3):

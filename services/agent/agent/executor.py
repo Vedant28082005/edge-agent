@@ -9,8 +9,10 @@ never reaches events, logs or the action log. Verification: the hub's `set_state
 here ever blocks on a moving action."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import secrets
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -79,6 +81,12 @@ class Executor:
         self.hub, self.registry, self.store = hub, registry, store
         self.confirmations, self.settles, self.notifier = confirmations, settles, notifier
         self.metrics = metrics or Metrics()
+        # (S15 v23) read-after-write: a state read soon after a write to the same endpoint may still show the old value (the device
+        # has not acked, or is moving). Off unless the scheduler turns it on (`deterministic_fixes`).
+        self.read_after_write = False
+        self.raw_window_s, self.raw_wait_s, self.raw_poll_s = 10.0, 3.0, 0.4
+        self._writes: dict[tuple[str, str], tuple[object, float]] = {}
+        self._confirming: dict[str, float] = {}
 
     # ------------------------------------------------------------------------------------------ public
     async def run_calls(self, ctx: ReqCtx, calls: list[dict]) -> list[CallOutcome]:
@@ -140,6 +148,8 @@ class Executor:
 
         await ctx.emit("tool_call", {"call_id": call_id, "tool": tool, "args": _safe_args(args)})
         result = await self._hub_call(ctx, call_id, tool, args)
+        if self.read_after_write and tool in ("get_state", "read_sensor") and (self._writes or self._confirming):
+            result = await self._read_after_write(ctx, call_id, tool, args, result)
         blocked = _is_blocked(tool, result)
         if blocked:
             await ctx.emit("tool_result", {"call_id": call_id, "tool": tool, "result": clean_result(tool, result), "ok": False})
@@ -205,6 +215,70 @@ class Executor:
                 continue
             return result
 
+    # ------------------------------------------------------------------------------------------ read after write (S15 v23)
+    @staticmethod
+    def _same(a: object, b: object) -> bool:
+        if isinstance(a, bool) or isinstance(b, bool):
+            return a is b
+        if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+            return abs(float(a) - float(b)) < 0.5
+        return a == b
+
+    def _recent(self) -> dict[tuple[str, str], object]:
+        now = time.monotonic()
+        for k, (_, t) in list(self._writes.items()):
+            if now - t > self.raw_window_s:
+                del self._writes[k]
+        return {k: v for k, (v, _) in self._writes.items()}
+
+    def _stale_in(self, tool: str, result: dict, want: dict[tuple[str, str], object]) -> set[str]:
+        """Endpoints in this read whose value is not yet the one just written."""
+        out: set[str] = set()
+        if tool == "get_state":
+            for st in result.get("states") or []:
+                if not isinstance(st, dict) or not st.get("online", True):
+                    continue
+                vals = st.get("values") or {}
+                for (ep, cap), v in want.items():
+                    if st.get("endpoint_id") == ep and cap in vals and not self._same(vals[cap], v):
+                        out.add(ep)
+        elif result.get("ok", True) is not False:
+            ep, cap = result.get("endpoint_id"), result.get("capability")
+            if (ep, cap) in want and not self._same(result.get("value"), want[(ep, cap)]):
+                out.add(ep)
+        return out
+
+    async def _read_after_write(self, ctx: ReqCtx, call_id: str, tool: str, args: dict, result: dict) -> dict:
+        """If this read shows an endpoint with a write of the last few seconds not yet in effect, wait (bounded, `raw_wait_s`) by
+        re-reading; whatever is still different at the end is reported as `changing` so the reply says "still changing" instead of
+        stating the old value as the answer. A value that matches clears the pending write."""
+        want = self._recent()
+        waiting = {ep for ep in self._confirming if self._reads_ep(tool, args, result, ep)}
+        if not want:
+            return {**result, "changing": sorted(waiting)} if waiting else result
+        deadline = time.monotonic() + self.raw_wait_s
+        while True:
+            stale = self._stale_in(tool, result, want)
+            for key in [k for k in want if k[0] not in stale]:
+                self._writes.pop(key, None)                      # seen in effect (or not part of this read): no longer pending
+            if not stale or time.monotonic() >= deadline or ctx.cancelled:
+                break
+            await asyncio.sleep(self.raw_poll_s)
+            result = await self._hub_call(ctx, call_id, tool, args)
+            if result.get("ok", True) is False or "error" in result:
+                return result
+            want = {k: v for k, v in want.items() if k[0] in stale}
+        stale |= waiting
+        if stale:
+            result = {**result, "changing": sorted(stale)}
+        return result
+
+    @staticmethod
+    def _reads_ep(tool: str, args: dict, result: dict, ep: str) -> bool:
+        if tool == "get_state":
+            return any(isinstance(st, dict) and st.get("endpoint_id") == ep for st in result.get("states") or [])
+        return result.get("endpoint_id") == ep or args.get("endpoint_id") == ep
+
     async def _finish(self, ctx: ReqCtx, call_id: str, tool: str, args: dict, result: dict) -> CallOutcome:
         if tool == "list_devices":
             result = self._scoped_listing(ctx, result)
@@ -220,6 +294,8 @@ class Executor:
         if tool in ("set_state", "run_scene"):
             await self.settles.arm(call_id, moving)
         verified = result.get("verified") if tool == "set_state" and ok else None
+        if ok and tool == "set_state" and self.read_after_write:
+            self._writes[(args["endpoint_id"], args["capability"])] = (args["value"], time.monotonic())
         state = "moving" if moving else ("done" if ok else "failed")
         if tool == "run_scene" and ok and any(isinstance(r, dict) and r.get("status") in ("failed",) for r in result.get("results", [])):
             ok = False
@@ -234,6 +310,17 @@ class Executor:
     # ------------------------------------------------------------------------------------------ confirmation
     async def _confirm_and_run(self, ctx: ReqCtx, call_id: str, tool: str, args: dict, blocked: dict | None,
                                call_emitted: bool) -> CallOutcome:
+        ep = args.get("endpoint_id") if tool == "set_state" else None
+        if ep and self.read_after_write:
+            self._confirming[ep] = time.monotonic()            # an unconfirmed command: a read meanwhile must not call the old state final
+        try:
+            return await self._confirm_and_run_inner(ctx, call_id, tool, args, blocked, call_emitted)
+        finally:
+            if ep:
+                self._confirming.pop(ep, None)
+
+    async def _confirm_and_run_inner(self, ctx: ReqCtx, call_id: str, tool: str, args: dict, blocked: dict | None,
+                                     call_emitted: bool) -> CallOutcome:
         action, summary = self._action_for_confirmation(tool, args, blocked)
         if tool == "set_state":
             h = action_hash(action)
@@ -434,11 +521,15 @@ def clean_result(tool: str, r: dict) -> dict:
         if "value" in r:
             out["value"] = _scalar(r["value"])
     elif tool == "get_state":
+        if isinstance(r.get("changing"), list):
+            out["changing"] = [s(x) for x in r["changing"][:40] if isinstance(x, str)]
         out["states"] = [{"endpoint_id": s(x.get("endpoint_id")), "online": bool(x.get("online")),
                           "values": {s(k, 24): _scalar(v) for k, v in list((x.get("values") or {}).items())[:16]},
                           "ts": x.get("ts") if isinstance(x.get("ts"), (int, float)) else None}
                          for x in (r.get("states") or [])[:40] if isinstance(x, dict)]
     elif tool == "read_sensor":
+        if isinstance(r.get("changing"), list):
+            out["changing"] = [s(x) for x in r["changing"][:4] if isinstance(x, str)]
         for k in ("endpoint_id", "capability", "unit"):
             if k in r:
                 out[k] = s(r[k], 24)
