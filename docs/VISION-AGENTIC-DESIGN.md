@@ -29,9 +29,9 @@ Three small pieces, each independent. None adds an LLM tool, a device, or a way 
    * node: one additive operation `POST /v1/vlm/snapshot` (JSON `{source_id, mode: yesno|short, question, ...}`) -> contract
      `vision-node-internal.yaml` 1.0.0 -> **1.1.0** (bump version, samples, `contract-test.ps1`); the node owns the frame sources
      (section 3) and never persists a frame. **Needs your approval: it is a contract change.**
-   * agent: `sched.nodes.vision.snapshot_sources: [{"source_id": "hall", "room": "Hall"}]`, same fail-closed rule as yolo:
+   * agent: `sched.nodes.vision.snapshot_sources: [{"source_id": "livingroom", "room": "Living room"}]`, same fail-closed rule as yolo:
      admin/member only, the camera's room inside the caller's scope, a named room selects the camera, ambiguity means no snapshot.
-2. **Routing.** Questions classified as perception ("what do you see in the hall", "is anyone in the kitchen") pick a source from
+2. **Routing.** Questions classified as perception ("what do you see in the living room", "is anyone in the kitchen") pick a source from
    the existing cost ladder: person/object-count questions prefer `yolo_jetson` (when it exists), then `vlm_yesno`; "what do you
    see / describe" uses `vlm_short`. No new router logic beyond giving the VLM rungs a snapshot input.
 3. **"Is the <device> on?" verified by looking.** The hub state stays the source of truth (a sensor/state read, milliseconds). The
@@ -58,7 +58,7 @@ automations never touch `risk: confirm` endpoints. The hub already marks a senso
 1. **Upload demo (works the moment the dashboard has a file button):** add an "Analyze image" control to the dashboard chat that
    calls the existing `POST /images` and then `POST /chat` with `image_refs`. Until then the same flow works from PowerShell with
    `Invoke-RestMethod` against the gateway. Pure UI work; no contract or agent change.
-2. **Folder frame source on the vlmpi:** `~/edge-vision/frames/<source_id>/*.jpg`, one directory per "room"; the node returns the
+2. **Folder frame source on the vlmpi:** `~/edge-vision/frames/<source_id>/*.jpg` (the demo uses `livingroom`), one directory per "room"; the node returns the
    next frame on each snapshot (alternating empty-room / person photos makes both A and B demonstrable). `vision-hub-node`'s
    `FolderSource`/`resolve_allowed` already implement and test exactly this (path containment, symlink rejection, RAM only).
 3. **Presence demo:** run B against the folder source; change the folder content and watch the rule fire.

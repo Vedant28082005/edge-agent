@@ -57,7 +57,7 @@ request shapes and flags, ffmpeg decoding of real webm/m4a/aac, YOLO ONNX accura
 
 ## Frame sources and `POST /v1/vlm/snapshot` (contract 1.1.0, additive)
 
-`sources` in the config (`{"hall": {"kind": "folder", "path": "/abs/dir"}}`, at most 8) declares node-owned frame sources
+`sources` in the config (`{"livingroom": {"kind": "folder", "path": "/abs/dir"}}`, at most 8) declares node-owned frame sources
 (`frames.py`; a camera is another class with `grab()`/`online()`). A caller sends JSON `{source_id, mode: yesno|short, question,
 max_tokens?, timeout_ms?}`: a source NAME only (`[A-Za-z0-9_-]{1,32}`, never a path or URL), no image. The node reads the next frame
 (folder: images in name order, cycling; symlinks leaving the folder and files over 5 MiB are skipped), analyses it and drops it. The

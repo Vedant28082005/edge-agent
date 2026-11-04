@@ -86,14 +86,14 @@ they are.
 pi-brain to reach the vlmpi on 8300.
 
 
-## Camera-free demo: the `hall` folder source (vision-node 1.1.0)
+## Camera-free demo: the `livingroom` folder source (vision-node 1.1.0)
 
-`install.sh` creates `~/edge-vision/frames/hall/` and the config template declares it as the node's source `hall`. The node serves
-the images in it in name order, one per snapshot, and never writes there. Put two or three photos in (an empty hall, a person):
+`install.sh` creates `~/edge-vision/frames/livingroom/` and the config template declares it as the node's source `livingroom`. The node serves
+the images in it in name order, one per snapshot, and never writes there. Put two or three photos in (an empty livingroom, a person):
 
 ```powershell
-scp C:\path\hall-empty.jpg vlmpi@100.122.169.70:edge-vision/frames/hall/1-empty.jpg
-scp C:\path\hall-person.jpg vlmpi@100.122.169.70:edge-vision/frames/hall/2-person.jpg
+scp C:\path\livingroom-empty.jpg vlmpi@100.122.169.70:edge-vision/frames/livingroom/1-empty.jpg
+scp C:\path\livingroom-person.jpg vlmpi@100.122.169.70:edge-vision/frames/livingroom/2-person.jpg
 ```
 
 An EXISTING `~/edge-vision/config/vision-node.json` is never overwritten by the installer, so after upgrading to 1.1.0 look at what
@@ -107,9 +107,9 @@ ssh vlmpi@100.122.169.70 "mv ~/edge-vision/config/vision-node.json.new ~/edge-vi
 `/health` then reports `"contract_version":"1.1.0"`. Test the snapshot operation itself (the smoke test also does the upload calls):
 
 ```powershell
-tools\vision-node-smoke.ps1 -Image C:\path\hall-person.jpg -Source hall
+tools\vision-node-smoke.ps1 -Image C:\path\livingroom-person.jpg -Source livingroom
 ```
 
-The agent reaches the same source through `sched.nodes.vision.snapshot_sources` (`[{"source_id": "hall", "room": "<the hub room name>"}]`),
-so "what do you see in the hall?" and "is anyone in the hall?" work from the chat with no upload. Until the node is upgraded, an agent
+The agent reaches the same source through `sched.nodes.vision.snapshot_sources` (`[{"source_id": "livingroom", "room": "<the hub room name>"}]`),
+so "what do you see in the living room?" and "is anyone in the living room?" work from the chat with no upload. Until the node is upgraded, an agent
 with that config simply finds the node has no snapshot (a 404 is handled neutrally) and answers uploads as before.

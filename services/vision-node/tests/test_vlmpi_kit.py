@@ -208,7 +208,7 @@ def test_install_sh_refuses_a_bad_llama_bin(tmp_path, value):
 
 
 def test_rendered_node_config_loads_and_declares_the_demo_source():
-    """The vlmpi template, rendered the way install.sh does it, is a valid node config with a folder source called hall."""
+    """The vlmpi template, rendered the way install.sh does it, is a valid node config with a folder source called livingroom."""
     import json
     sys_path = str(ROOT / "services" / "vision-node")
     import sys
@@ -218,5 +218,5 @@ def test_rendered_node_config_loads_and_declares_the_demo_source():
     cfg_file = Path(__import__("tempfile").mkdtemp()) / "node.json"
     cfg_file.write_text(text)
     cfg = load_config(str(cfg_file)).validate(mock=False)
-    assert cfg.sources == {"hall": {"kind": "folder", "path": "/home/vlmpi/edge-vision/frames/hall"}}
+    assert cfg.sources == {"livingroom": {"kind": "folder", "path": "/home/vlmpi/edge-vision/frames/livingroom"}}
     assert json.loads(text)["limits"]["vlm_max_side"] == 224
