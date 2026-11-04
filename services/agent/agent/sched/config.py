@@ -28,7 +28,8 @@ DEFAULT_COSTS: dict[str, tuple[float, str]] = {
 # The contracts specify plain HTTP over Tailscale (WireGuard); an https `base_url` plus `ca_file` is also accepted.
 DEFAULT_NODES: dict[str, dict] = {
     "vision": {"enabled": False, "base_url": "http://pi-vision:8300",
-               "secret_file": "/etc/edge-agent/secrets/vision-node-api.secret", "timeout_s": 30.0, "ca_file": None, "min_conf": 0.25},
+               "secret_file": "/etc/edge-agent/secrets/vision-node-api.secret", "timeout_s": 30.0, "ca_file": None, "min_conf": 0.25,
+               "snapshot_sources": []},                 # [{"source_id": "hall", "room": "Hall"}]: node-owned frame sources (vision-node 1.1.0)
     "yolo": {"enabled": False, "base_url": "http://jetson-yolo:8400",
              "secret_file": "/etc/edge-agent/secrets/yolo-node-api.secret", "timeout_s": 10.0, "ca_file": None, "min_conf": 0.25,
              "snapshot_sources": []},                 # [{"source_id": "cam0", "room": "Hall"}]: which room each camera watches

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 
 _NODE = re.compile(r"[a-z0-9-]{1,32}")
@@ -30,6 +30,7 @@ class Config:
     max_waiting: int = 4
     node_cap_ms: int = 25000
     cache_ttl_s: float = 30.0
+    sources: dict = field(default_factory=dict)   # frame sources for /v1/vlm/snapshot: {id: {"kind": "folder", "path": "/abs/dir"}}
     vlm_max_side: int = 0                   # >0: downscale the image to this many px (long side) before the VLM; 0 = as sent
 
     def validate(self, mock: bool) -> "Config":
@@ -40,6 +41,8 @@ class Config:
                 raise SystemExit("vision-node: bad model name")
         if not mock and self.host in ("", "0.0.0.0", "::", "[::]"):
             raise SystemExit("vision-node: refusing to bind a wildcard address; use the node's Tailscale address")
+        from .frames import validate_sources
+        validate_sources(self.sources)
         for flag in (self.whisper_enabled, self.yolo_enabled):
             if not isinstance(flag, bool):
                 raise SystemExit("vision-node: whisper.enabled and yolo.enabled must be booleans")

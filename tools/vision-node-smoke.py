@@ -60,6 +60,7 @@ def main() -> int:
     ap.add_argument("--secret-file", required=True)
     ap.add_argument("--image", required=True, action="append", help="jpg/png/webp (max 5 MiB); repeatable")
     ap.add_argument("--question", default="Is there a person in the image?")
+    ap.add_argument("--source", help="also test POST /v1/vlm/snapshot against this node-owned frame source (vision-node >= 1.1.0)")
     ap.add_argument("--timeout", type=float, default=60.0)
     a = ap.parse_args()
     with open(a.secret_file, encoding="utf-8") as f:
@@ -104,6 +105,27 @@ def main() -> int:
                 bad += 1
                 reason = data.get("error", "?")
                 print(f"  {name:5} {code or 'ERR'}  wall {wall} ms  error={reason}")
+    if a.source:
+        print(f"\nsnapshot source {a.source!r} (the node reads its own frame; nothing is uploaded)")
+        for mode, params in (("yesno", {"question": f"Is anyone in the picture? ({run})"}),
+                             ("short", {"question": f"What do you see? ({run})", "max_tokens": 40})):
+            time.sleep(1.1)                                       # the node allows 1 snapshot per source per second
+            body = json.dumps({"source_id": a.source, "mode": mode, **params}).encode()
+            req = urllib.request.Request(url + "/v1/vlm/snapshot", data=body, method="POST",
+                                         headers={"Content-Type": "application/json", "X-Service-Secret": secret})
+            t0 = time.monotonic()
+            try:
+                with urllib.request.urlopen(req, timeout=a.timeout) as r:
+                    code, data = r.status, json.loads(r.read())
+            except urllib.error.HTTPError as e:
+                code, data = e.code, (json.loads(e.read() or b"{}"))
+            wall = int((time.monotonic() - t0) * 1000)
+            if code == 200:
+                print(f"  snap-{mode:5} 200  wall {wall:6d} ms  node {data.get('latency_ms')} ms  frame_age {data.get('frame_age_ms')} ms")
+                print(f"        -> {data.get('answer', data.get('text'))!r}")
+            else:
+                bad += 1
+                print(f"  snap-{mode:5} {code}  wall {wall} ms  error={data.get('error', '?')}")
     print("\nSMOKE", "PASSED" if bad == 0 else f"FAILED ({bad} call(s))")
     return 0 if bad == 0 else 1
 

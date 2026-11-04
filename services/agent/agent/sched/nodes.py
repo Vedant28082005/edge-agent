@@ -1,5 +1,5 @@
-"""Real vision-node / yolo-node clients behind `PerceptionBackend` (contracts/openapi/vision-node-internal.yaml 1.0.0 and
-yolo-node-internal.yaml 1.0.0).
+"""Real vision-node / yolo-node clients behind `PerceptionBackend` (contracts/openapi/vision-node-internal.yaml 1.1.0 and
+yolo-node-internal.yaml 1.0.0; a 1.0.0 vision node is still served: no snapshot, everything else unchanged).
 
 Rules this module enforces (CLAUDE.md 4, 6, 10, 11):
 * One secret per node, read from a file (never env/argv), sent only in `X-Service-Secret`, never logged (log lines carry the
@@ -141,6 +141,24 @@ def validate_short(obj: object, ref: str | None) -> tuple[str, Meta]:
     text = _str(o["text"], _SAFE_TEXT, 240)
     _bool(o["truncated"]), _bool(o["cached"])
     return text, _meta(o, ref, cached=True)
+
+
+def validate_vlm_snapshot(obj: object, source_id: str, mode: str) -> tuple[str, Meta]:
+    """POST /v1/vlm/snapshot answer (vision-node 1.1.0): echoes the source and mode we asked for, carries the closed answer
+    (yes/no/unsure) or allowlisted text, and has no field that could hold a frame. Returns (raw answer or text, Meta)."""
+    if mode == "yesno":
+        o = _closed(obj, ("source_id", "mode", "answer", "frame_age_ms", "latency_ms", "queue_ms"))
+        if o["answer"] not in ("yes", "no", "unsure"):
+            raise Invalid("bad answer")
+        value = o["answer"]
+    else:
+        o = _closed(obj, ("source_id", "mode", "text", "truncated", "frame_age_ms", "latency_ms", "queue_ms"))
+        value = _str(o["text"], _SAFE_TEXT, 240)
+        _bool(o["truncated"])
+    if _str(o["source_id"], _SOURCE_ID, 32, 1) != source_id or o["mode"] != mode:
+        raise Invalid("source or mode mismatch")
+    _num(o["frame_age_ms"], 0, 60000)
+    return value, Meta(float(_num(o["latency_ms"], 0, 120000)), float(_num(o["queue_ms"], 0, 120000)), False)
 
 
 def validate_json(obj: object, ref: str | None) -> tuple[dict, Meta]:
@@ -312,6 +330,7 @@ class _NodeClient:
 
     def __init__(self, base_url: str, secret: str, timeout_s: float = 30.0, http: httpx.AsyncClient | None = None,
                  ca_file: str | None = None, min_conf: float = 0.25) -> None:
+        self.contract_version: tuple | None = None                # from the last good /health, e.g. (1, 1, 0)
         if not secret:
             raise ValueError("a node secret is required")
         register_secret(secret)                                 # so the log redactor knows it even if it never came from a file
@@ -378,6 +397,8 @@ class _NodeClient:
                 code = None
             if snapshot and status in (404, 409) and code in ("unknown_source", "source_offline"):
                 return self._fail(source, code, t0, busy=True)           # the camera, not the node, is the problem
+            if snapshot and status in (404, 405) and code in (None, "bad_request"):
+                return self._fail(source, "snapshot_unsupported", t0, busy=True)    # a 1.0.0 node: no such operation; not a failure
             return self._fail(source, code or f"http_{status}", t0)
         try:
             text, meta = parse(json.loads(raw))
@@ -398,9 +419,12 @@ class _NodeClient:
         if resp.status_code != 200 or len(resp.content) > MAX_RESPONSE_BYTES:
             return False, None
         try:
-            return validate_health(json.loads(resp.content), self.service_name, self.health_extra)
+            body = json.loads(resp.content)
+            result = validate_health(body, self.service_name, self.health_extra)
         except (ValueError, RecursionError):
             return False, None
+        self.contract_version = tuple(int(x) for x in body["contract_version"].split("."))      # checked by validate_health
+        return result
 
     @staticmethod
     def _first_image(images: list) -> NodeImage | None:
@@ -410,19 +434,83 @@ class _NodeClient:
         return img
 
 
+@dataclass(frozen=True)
+class SnapshotSource:
+    source_id: str
+    room: str                                  # cleaned label, compared with the caller's scope rooms
+
+
+def make_snapshot_sources(items) -> tuple:
+    return tuple(SnapshotSource(s["source_id"], clean_label(s["room"], 48)) for s in items)
+
+
+def pick_snapshot_source(sources: tuple, role: str, scope: Scope, question: str) -> SnapshotRef | None:
+    """The one camera this caller may be shown for this question, or None. Fail closed: guests and unknown roles never;
+    the camera's room must be inside the scope; if the question names a room, only that room's camera qualifies (a camera
+    the caller cannot see is never swapped in); with no room named, only a node with a single configured camera answers."""
+    if role not in ("admin", "member") or not sources:
+        return None
+    q = " " + normalise(question) + " "
+    named = [s for s in sources if s.room and f" {normalise(s.room)} " in q]
+    pool = named if named else (list(sources) if len(sources) == 1 else [])
+    if len(pool) != 1 or not scope.room_ok(pool[0].room):         # none, ambiguous, or a room the caller may not see
+        return None
+    return SnapshotRef(pool[0].source_id)
+
+
 class VisionNodeClient(_NodeClient):
     """pi-vision (port 8300): vlm_yesno, vlm_short, vlm_json and the YOLO fallback `yolo_pi` (POST /v1/detect)."""
     name = "vision"
     SOURCES = frozenset({"vlm_yesno", "vlm_short", "vlm_json", "yolo_pi"})
     health_node, service_name, health_extra = "pi-vision", "vision-node", ("models",)
+    SNAPSHOT_SOURCES = frozenset({"vlm_yesno", "vlm_short"})        # router sources served from a node-owned frame source
+    SNAPSHOT_MIN_VERSION = (1, 1, 0)
+
+    def __init__(self, *a, snapshot_sources: list | tuple = (), **kw) -> None:
+        super().__init__(*a, **kw)
+        self.sources = make_snapshot_sources(snapshot_sources)
+        self._snapshot_unsupported = False                          # set when a 1.0.0 node answered 404 to /v1/vlm/snapshot
 
     def supports(self, source: str) -> bool:
         return source in self.SOURCES
+
+    def snapshot_supported(self) -> bool:
+        """A node that reported a version below 1.1.0, or that already refused the operation, has no snapshot. Unknown
+        version (no /health yet) means try once; a 404 then flips the flag until /health shows 1.1.0 or newer."""
+        v = self.contract_version
+        if v is not None and v >= self.SNAPSHOT_MIN_VERSION:
+            self._snapshot_unsupported = False
+        return not self._snapshot_unsupported and (v is None or v >= self.SNAPSHOT_MIN_VERSION)
+
+    def snapshot_source(self, role: str, scope: Scope, question: str) -> SnapshotRef | None:
+        if not self.snapshot_supported():
+            return None
+        return pick_snapshot_source(self.sources, role, scope, question)
+
+    async def _snapshot(self, source: str, q: str, snap: SnapshotRef) -> BackendAnswer:
+        """vlm_yesno / vlm_short from a node-owned frame source. Only ever reached with a ref that snapshot_source built
+        (role and room checked); a ref for a source we did not configure is never sent."""
+        if source not in self.SNAPSHOT_SOURCES or not _SOURCE_ID.fullmatch(snap.source_id) \
+                or snap.source_id not in {s.source_id for s in self.sources}:
+            return BackendAnswer(False, reason="unknown_source", busy=True)
+        mode = "yesno" if source == "vlm_yesno" else "short"
+        params = {"source_id": snap.source_id, "mode": mode, "question": q, "timeout_ms": self.node_timeout_ms}
+        if mode == "short":
+            params["max_tokens"] = 48
+        render = _yesno_text if mode == "yesno" else _short_text
+        ans = await self._call(source, "/v1/vlm/snapshot", params, None,
+                               lambda o: _render(validate_vlm_snapshot(o, snap.source_id, mode), render), snapshot=True)
+        if ans.reason == "snapshot_unsupported":
+            self._snapshot_unsupported = True
+        return ans
 
     async def answer(self, source: str, question: str, images: list) -> BackendAnswer:
         img, q = self._first_image(images), _question(question)
         if source not in self.SOURCES:
             return BackendAnswer(False, reason="unsupported", busy=True)
+        snap = next((i for i in images if isinstance(i, SnapshotRef)), None) if img is None else None
+        if snap is not None and q:
+            return await self._snapshot(source, q, snap)
         if img is None or not q:
             return BackendAnswer(False, reason="no_usable_image", busy=True)      # nothing was sent; not the node's fault
         base = {"image_ref": img.ref, "timeout_ms": self.node_timeout_ms}
@@ -440,12 +528,6 @@ class VisionNodeClient(_NodeClient):
                                 lambda o: _render(validate_detect(o, img.ref), lambda d: detection_answer(q, d, self.min_conf)))
 
 
-@dataclass(frozen=True)
-class SnapshotSource:
-    source_id: str
-    room: str                                  # cleaned label, compared with the caller's scope rooms
-
-
 class YoloNodeClient(_NodeClient):
     """jetson-yolo (port 8400): yolo_jetson via POST /v1/detect (uploaded image) or /v1/detect/snapshot (the node's camera)."""
     name = "yolo"
@@ -453,23 +535,15 @@ class YoloNodeClient(_NodeClient):
 
     def __init__(self, *a, snapshot_sources: list[dict] | tuple = (), **kw) -> None:
         super().__init__(*a, **kw)
-        self.sources = tuple(SnapshotSource(s["source_id"], clean_label(s["room"], 48)) for s in snapshot_sources)
+        self.sources = make_snapshot_sources(snapshot_sources)
+
+    SNAPSHOT_SOURCES = frozenset({"yolo_jetson"})                   # router sources this client can serve from a camera
 
     def supports(self, source: str) -> bool:
         return source == "yolo_jetson"
 
     def snapshot_source(self, role: str, scope: Scope, question: str) -> SnapshotRef | None:
-        """The one camera this caller may be shown for this question, or None. Fail closed: guests and unknown roles never;
-        the camera's room must be inside the scope; if the question names a room, only that room's camera qualifies (a camera
-        the caller cannot see is never swapped in); with no room named, only a node with a single configured camera answers."""
-        if role not in ("admin", "member") or not self.sources:
-            return None
-        q = " " + normalise(question) + " "
-        named = [s for s in self.sources if s.room and f" {normalise(s.room)} " in q]
-        pool = named if named else (list(self.sources) if len(self.sources) == 1 else [])
-        if len(pool) != 1 or not scope.room_ok(pool[0].room):         # none, ambiguous, or a room the caller may not see
-            return None
-        return SnapshotRef(pool[0].source_id)
+        return pick_snapshot_source(self.sources, role, scope, question)
 
     async def answer(self, source: str, question: str, images: list) -> BackendAnswer:
         if source != "yolo_jetson":
@@ -504,7 +578,7 @@ def build_backends(nodes: dict, http: httpx.AsyncClient | None = None) -> list:
         except (OSError, ValueError):
             log.error("node %s is enabled but its secret file cannot be read: node disabled", key)
             continue
-        kw = {"snapshot_sources": cfg.get("snapshot_sources", [])} if key == "yolo" else {}
+        kw = {"snapshot_sources": cfg.get("snapshot_sources", [])}
         out.append(cls(cfg["base_url"], secret, cfg.get("timeout_s", 30.0), http, cfg.get("ca_file"), cfg.get("min_conf", 0.25), **kw))
     return out
 

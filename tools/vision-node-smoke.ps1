@@ -16,13 +16,15 @@ param(
     [string]$SecretFile,
     [string]$Brain = 'homebench@100.82.120.100',
     [string]$Url = 'http://100.122.169.70:8300',
-    [string]$Question = 'Is there a person in the image?'
+    [string]$Question = 'Is there a person in the image?',
+    [string]$Source
 )
 $ErrorActionPreference = 'Stop'
 $here = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
 $script = Join-Path $here 'vision-node-smoke.py'
 foreach ($i in $Image) { if (-not (Test-Path $i)) { throw "image not found: $i" } }
 if ($Url -notmatch '^http://[0-9A-Za-z.\-:]+$') { throw 'bad -Url' }
+if ($Source -and $Source -notmatch '^[A-Za-z0-9_-]{1,32}$') { throw 'bad -Source' }
 if ($Question -match '["`$\\]') { throw 'keep -Question free of quotes, backticks, $ and backslashes' }
 
 if ($Via -eq 'local') {
@@ -30,7 +32,8 @@ if ($Via -eq 'local') {
     $py = Join-Path (Split-Path -Parent $here) '.venv\Scripts\python.exe'
     if (-not (Test-Path $py)) { $py = 'python' }
     $imgArgs = @(); foreach ($i in $Image) { $imgArgs += @('--image', $i) }
-    & $py $script --url $Url --secret-file $SecretFile --question $Question @imgArgs
+    $srcArgs = @(); if ($Source) { $srcArgs = @('--source', $Source) }
+    & $py $script --url $Url --secret-file $SecretFile --question $Question @srcArgs @imgArgs
     exit $LASTEXITCODE
 }
 
@@ -46,7 +49,7 @@ try {
     $remoteImgs = @(); $n = 0
     foreach ($i in $Image) { $n++; & scp -q $i "${Brain}:$rdir/img$n"; if ($LASTEXITCODE -ne 0) { throw 'scp image failed' }; $remoteImgs += "--image $rdir/img$n" }
     # sudo only to read the root-owned secret; the file path (not its content) is the argument
-    & ssh -t $Brain "sudo python3 $rdir/smoke.py --url $Url --secret-file /etc/edge-agent/secrets/vision-node-api.secret --question '$Question' $($remoteImgs -join ' ')"
+    & ssh -t $Brain "sudo python3 $rdir/smoke.py --url $Url --secret-file /etc/edge-agent/secrets/vision-node-api.secret --question '$Question' $(if ($Source) { "--source $Source" }) $($remoteImgs -join ' ')"
     $rc = $LASTEXITCODE
 } finally {
     & ssh $Brain "rm -rf $rdir" | Out-Null

@@ -84,3 +84,32 @@ they are.
 `deploy/config/agent.json` needs `"sched": {"nodes": {"vision": {"enabled": true, "base_url": "http://100.122.169.70:8300"}}}`, and
 `deploy/compose.yml` must mount `vision-node-api.secret` into the agent container only (it does not today); the tailnet ACL must allow
 pi-brain to reach the vlmpi on 8300.
+
+
+## Camera-free demo: the `hall` folder source (vision-node 1.1.0)
+
+`install.sh` creates `~/edge-vision/frames/hall/` and the config template declares it as the node's source `hall`. The node serves
+the images in it in name order, one per snapshot, and never writes there. Put two or three photos in (an empty hall, a person):
+
+```powershell
+scp C:\path\hall-empty.jpg vlmpi@100.122.169.70:edge-vision/frames/hall/1-empty.jpg
+scp C:\path\hall-person.jpg vlmpi@100.122.169.70:edge-vision/frames/hall/2-person.jpg
+```
+
+An EXISTING `~/edge-vision/config/vision-node.json` is never overwritten by the installer, so after upgrading to 1.1.0 look at what
+changed and adopt it, then restart:
+
+```powershell
+ssh vlmpi@100.122.169.70 "diff ~/edge-vision/config/vision-node.json ~/edge-vision/config/vision-node.json.new"
+ssh vlmpi@100.122.169.70 "mv ~/edge-vision/config/vision-node.json.new ~/edge-vision/config/vision-node.json && systemctl --user restart vision-node && sleep 5 && curl -s http://100.122.169.70:8300/health"
+```
+
+`/health` then reports `"contract_version":"1.1.0"`. Test the snapshot operation itself (the smoke test also does the upload calls):
+
+```powershell
+tools\vision-node-smoke.ps1 -Image C:\path\hall-person.jpg -Source hall
+```
+
+The agent reaches the same source through `sched.nodes.vision.snapshot_sources` (`[{"source_id": "hall", "room": "<the hub room name>"}]`),
+so "what do you see in the hall?" and "is anyone in the hall?" work from the chat with no upload. Until the node is upgraded, an agent
+with that config simply finds the node has no snapshot (a 404 is handled neutrally) and answers uploads as before.

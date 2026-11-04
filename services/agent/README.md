@@ -83,7 +83,8 @@ Perception nodes (`sched.nodes`, **all disabled by default**; unknown keys are r
 ```json
 {"sched": {"nodes": {
   "vision": {"enabled": true, "base_url": "http://pi-vision:8300",
-             "secret_file": "/etc/edge-agent/secrets/vision-node-api.secret", "timeout_s": 30},
+             "secret_file": "/etc/edge-agent/secrets/vision-node-api.secret", "timeout_s": 30,
+             "snapshot_sources": [{"source_id": "hall", "room": "Hall"}]},
   "yolo":   {"enabled": true, "base_url": "http://jetson-yolo:8400",
              "secret_file": "/etc/edge-agent/secrets/yolo-node-api.secret", "timeout_s": 10,
              "snapshot_sources": [{"source_id": "cam0", "room": "Hall"}]}}}}
@@ -92,7 +93,12 @@ Perception nodes (`sched.nodes`, **all disabled by default**; unknown keys are r
 `base_url` is the node's Tailscale name (plain HTTP over WireGuard per the contracts; `https` + `ca_file` also accepted).
 `secret_file` is a path: one secret per node, mode 600, owned by the agent user, never in env/argv/logs. An enabled node whose
 secret cannot be read is skipped (logged by node name only). `min_conf` (0.05..1, default 0.25) sets the detection threshold.
-Tests: `tests/test_sched_nodes.py` (mock node servers answering with `contracts/samples/*`).
+`snapshot_sources` (vision and yolo): which frame source or camera watches which room. With vision-node >= 1.1.0 a chat question such
+as "what do you see in the hall?" (`vlm_short`) or "is anyone in the hall?" (`vlm_yesno`, after `yolo_jetson` if a Jetson camera covers the
+room) is answered from the node's own source with NO upload: `POST /v1/vlm/snapshot`, role- and room-checked exactly like yolo snapshots
+(guests never; members only in their rooms; a named room selects the source, ambiguity means no snapshot; each ref is bound to the node
+that owns the source). A 1.0.0 vision node is detected from `/health` (or its 404) and used for uploads only.
+Tests: `tests/test_sched_nodes.py`, `tests/test_sched_vision_snapshot.py` (mock node servers answering with `contracts/samples/*`).
 
 Ablation: `fast_path`, `router`, `constrained_decoding`, `prefix_cache` in `sched` config or live with `POST /v1/runtime`
 (`GET /v1/stats` has per-route counters and the cost table). Benchmark (mock LLM, simulated latency, prints per-route

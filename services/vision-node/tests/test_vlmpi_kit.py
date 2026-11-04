@@ -205,3 +205,18 @@ def test_install_sh_refuses_a_bad_llama_bin(tmp_path, value):
                        capture_output=True, text=True, env=env, timeout=90)
     assert r.returncode != 0 and "VLM_BIN" in r.stdout, (value, r.stdout, r.stderr)
     assert not (home / ".config" / "systemd" / "user" / "llama-vision.service").exists()
+
+
+def test_rendered_node_config_loads_and_declares_the_demo_source():
+    """The vlmpi template, rendered the way install.sh does it, is a valid node config with a folder source called hall."""
+    import json
+    sys_path = str(ROOT / "services" / "vision-node")
+    import sys
+    sys.path.insert(0, sys_path)
+    from vision_node.config import load_config
+    text = (KIT / "vision-node.json.template").read_text().replace("__HOME__", "/home/vlmpi").replace("__BIND__", "100.64.0.9")
+    cfg_file = Path(__import__("tempfile").mkdtemp()) / "node.json"
+    cfg_file.write_text(text)
+    cfg = load_config(str(cfg_file)).validate(mock=False)
+    assert cfg.sources == {"hall": {"kind": "folder", "path": "/home/vlmpi/edge-vision/frames/hall"}}
+    assert json.loads(text)["limits"]["vlm_max_side"] == 224

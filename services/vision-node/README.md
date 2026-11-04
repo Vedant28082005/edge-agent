@@ -1,7 +1,7 @@
 # vision-node (pi-vision, port 8300)
 
-Implements `contracts/openapi/vision-node-internal.yaml` (v1.0.0) **exactly**: `GET /health` (open) and, behind
-`X-Service-Secret`, `POST /v1/vlm/yesno`, `/v1/vlm/short`, `/v1/vlm/json`, `/v1/stt`, `/v1/detect`. The agent is the only
+Implements `contracts/openapi/vision-node-internal.yaml` (v1.1.0) **exactly**: `GET /health` (open) and, behind
+`X-Service-Secret`, `POST /v1/vlm/yesno`, `/v1/vlm/short`, `/v1/vlm/json`, `/v1/vlm/snapshot` (1.1.0), `/v1/stt`, `/v1/detect`. The agent is the only
 caller. The node reaches **llama-server (Qwen3-VL-2B + mmproj)** and **whisper.cpp (base.en)** over loopback; clients never do.
 
 ## Run (dev PC, no models)
@@ -53,3 +53,14 @@ See `deploy/README.md` ("pi-vision"). Build: `tools\build-images.ps1 -Platform a
 
 See the report in the session summary; in short: RAM with VLM + whisper + node loaded together, real llama-server/whisper.cpp
 request shapes and flags, ffmpeg decoding of real webm/m4a/aac, YOLO ONNX accuracy/latency, arm64 image build, all latencies `[est]`.
+
+
+## Frame sources and `POST /v1/vlm/snapshot` (contract 1.1.0, additive)
+
+`sources` in the config (`{"hall": {"kind": "folder", "path": "/abs/dir"}}`, at most 8) declares node-owned frame sources
+(`frames.py`; a camera is another class with `grab()`/`online()`). A caller sends JSON `{source_id, mode: yesno|short, question,
+max_tokens?, timeout_ms?}`: a source NAME only (`[A-Za-z0-9_-]{1,32}`, never a path or URL), no image. The node reads the next frame
+(folder: images in name order, cycling; symlinks leaving the folder and files over 5 MiB are skipped), analyses it and drops it. The
+response has the analysis (`answer` or `text`+`truncated`, `frame_age_ms`, timings) and never the frame; snapshot answers are not
+cached. 404 `unknown_source`, 409 `source_offline` (no readable frame), 429 `queue_full` for a second snapshot of a source inside one
+second. The agent MUST check role and room scope before calling (like yolo-node snapshots). Tests: `tests/test_snapshot.py`.

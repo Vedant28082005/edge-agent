@@ -22,7 +22,7 @@ UNITS="$HOME/.config/systemd/user"
 python3 -c 'import sys; assert sys.version_info >= (3, 11), sys.version' || { echo "need Python >= 3.11"; exit 1; }
 
 umask 077
-mkdir -p "$BASE/app" "$BASE/config" "$BASE/secrets/verifiers"
+mkdir -p "$BASE/app" "$BASE/config" "$BASE/secrets/verifiers" "$BASE/frames/hall"   # frames/<source id>: demo images, never written by the node
 chmod 700 "$BASE/secrets" "$BASE/secrets/verifiers"
 
 # code: the service package and the one contract file it validates against (replaced as a whole, so a partial copy heals)

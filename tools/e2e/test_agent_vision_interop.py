@@ -28,7 +28,8 @@ sys.path.insert(0, str(ROOT / "services" / "agent"))
 
 from agent.sched import nodes as N  # noqa: E402
 from agent.sched.config import normalise_nodes  # noqa: E402
-from agent.sched.images import NodeImage  # noqa: E402
+from agent.sched.images import NodeImage, SnapshotRef  # noqa: E402
+from agent.scope import UNRESTRICTED  # noqa: E402
 
 SECRET = "interop-" + "k" * 24  # scan-ok: test fixture, not a credential
 
@@ -48,11 +49,18 @@ def png() -> bytes:
 @pytest.fixture
 def node(tmp_path):
     port = free_port()
+    frames = tmp_path / "frames" / "hall"
+    frames.mkdir(parents=True)
+    (frames / "1-empty.png").write_bytes(png())
+    (frames / "2-person.png").write_bytes(png())
+    (tmp_path / "frames" / "empty").mkdir()
     (tmp_path / "agent.sha256").write_text(hashlib.sha256(SECRET.encode()).hexdigest())
     (tmp_path / "secret").write_text(SECRET + "\n")                     # the agent strips the newline
     cfg = {"node": "vlmpi", "http": {"host": "127.0.0.1", "port": port},
            "auth": {"verifier_file": str(tmp_path / "agent.sha256")}, "contracts_dir": str(ROOT / "contracts"),
-           "whisper": {"enabled": False}, "yolo": {"enabled": False}, "limits": {"vlm_max_side": 224}}
+           "whisper": {"enabled": False}, "yolo": {"enabled": False}, "limits": {"vlm_max_side": 224},
+           "sources": {"hall": {"kind": "folder", "path": str(frames)},
+                       "empty": {"kind": "folder", "path": str(tmp_path / "frames" / "empty")}}}
     (tmp_path / "node.json").write_text(json.dumps(cfg))
     svc = ROOT / "services" / "vision-node"
     proc = subprocess.Popen([sys.executable, "-m", "vision_node", "--mock", "--config", str(tmp_path / "node.json")],
@@ -76,7 +84,7 @@ def node(tmp_path):
 
 def client(node, secret=None, timeout_s=5.0):
     cfg = normalise_nodes({"vision": {"enabled": True, "base_url": node["url"], "secret_file": node["secret_file"],
-                                      "timeout_s": timeout_s}})
+                                      "timeout_s": timeout_s, "snapshot_sources": [{"source_id": "hall", "room": "Hall"}]}})
     if secret is None:
         (c,) = N.build_backends(cfg)
         return c
@@ -146,3 +154,36 @@ def test_node_off_is_reported_as_unreachable_not_as_a_timeout(node):
     a, (ok, _) = asyncio.run(go())
     assert not a.ok and a.reason == "unreachable" and ok is False
     assert time.monotonic() - t0 < 15          # well under the 20 s call timeout (a refused connect on Windows takes ~2 s each)
+
+
+def test_snapshot_roundtrip_against_the_real_node(node):
+    """vision-node 1.1.0: the agent names a source, the node reads its own folder, the answer carries no frame."""
+    async def go():
+        c = client(node)
+        try:
+            health = await c.health()
+            ref = c.snapshot_source("member", UNRESTRICTED, "what do you see in the hall?")
+            yn = await c.answer("vlm_yesno", "is anyone in the hall?", [ref])
+            await asyncio.sleep(1.1)                                    # the node allows 1 snapshot per source per second
+            sh = await c.answer("vlm_short", "what do you see in the hall?", [ref])
+            busy = await c.answer("vlm_yesno", "is anyone in the hall?", [ref])      # inside the rate-limit second
+            return health, ref, yn, sh, busy, c.contract_version
+        finally:
+            await c.aclose()
+    health, ref, yn, sh, busy, version = asyncio.run(go())
+    assert health[0] and version == (1, 1, 0) and ref == SnapshotRef("hall")
+    assert yn.ok and yn.text in ("Yes.", "No.", "I'm not sure.")
+    assert sh.ok and sh.text.startswith("The camera view (unverified description): ")
+    assert not busy.ok and busy.busy and busy.reason == "queue_full"          # neutral: rate limit is not a node failure
+
+
+def test_offline_snapshot_source_is_neutral(node):
+    """The node owns a source called "empty" whose folder has no frames: 409 source_offline, a neutral busy answer."""
+    async def go():
+        c = N.VisionNodeClient(node["url"], SECRET, 5.0, snapshot_sources=[{"source_id": "empty", "room": "Empty"}])
+        try:
+            return await c.answer("vlm_yesno", "is anyone in the empty room?", [SnapshotRef("empty")])
+        finally:
+            await c.aclose()
+    a = asyncio.run(go())
+    assert not a.ok and a.busy and a.reason == "source_offline"

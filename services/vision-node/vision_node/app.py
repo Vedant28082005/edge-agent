@@ -27,6 +27,7 @@ from .cache import AnswerCache
 from .config import Config
 from .contract import Contract
 from .errors import ApiError
+from .frames import FrameError, build_sources
 from .sanitize import clean_question, filter_transcript, safe_line
 from .scheduler import PRIO_OTHER, PRIO_STT, Scheduler
 from .schema import check_bounded, to_json_schema, validate_output
@@ -51,6 +52,8 @@ class VisionApp:
         self.sched = Scheduler(max_waiting=cfg.max_waiting)
         self.cache = AnswerCache(ttl_s=cfg.cache_ttl_s)
         self.clock = clock
+        self.sources = build_sources(cfg.sources)
+        self._snap_last: dict[str, float] = {}
 
     # ------------------------------------------------------------------------------------------------ plumbing
     def starlette(self) -> Starlette:
@@ -60,6 +63,7 @@ class VisionApp:
             Route("/v1/vlm/yesno", self._op("vlm_yesno", self.yesno), methods=post),
             Route("/v1/vlm/short", self._op("vlm_short", self.short), methods=post),
             Route("/v1/vlm/json", self._op("vlm_json", self.vlm_json), methods=post),
+            Route("/v1/vlm/snapshot", self._op("vlm_snapshot", self.vlm_snapshot, json_body=True), methods=post),
             Route("/v1/stt", self._op("stt", self.stt), methods=post),
             Route("/v1/detect", self._op("detect", self.detect), methods=post),
             Route("/{path:path}", self._unknown, methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]),
@@ -90,7 +94,7 @@ class VisionApp:
             return self._error("unknown", e, t0)
         return self._reply(404, {"error": "bad_request", "message": "Unknown operation."})
 
-    def _op(self, op: str, fn: Callable[..., Awaitable[tuple[dict, float]]]):
+    def _op(self, op: str, fn: Callable[..., Awaitable[tuple[dict, float]]], json_body: bool = False):
         async def endpoint(request: Request) -> Response:
             t0 = self.clock()
             try:
@@ -101,7 +105,8 @@ class VisionApp:
             try:
                 try:        # a client that trickles its upload must not hold an admitted slot for long
                     body = await asyncio.wait_for(
-                        self._read_body(request, media.MAX_AUDIO_BODY if op == "stt" else media.MAX_IMAGE_BODY), BODY_READ_S)
+                        self._read_body(request, media.MAX_PARAMS_BYTES if json_body else
+                                        media.MAX_AUDIO_BODY if op == "stt" else media.MAX_IMAGE_BODY, json_body), BODY_READ_S)
                 except asyncio.TimeoutError:
                     raise ApiError("timeout")
                 t_last = self.clock()              # latency_ms starts at the last request byte
@@ -123,8 +128,9 @@ class VisionApp:
                 self.sched.leave()
         return endpoint
 
-    async def _read_body(self, request: Request, limit: int) -> bytes:
-        if not request.headers.get("content-type", "").lower().lstrip().startswith("multipart/form-data"):
+    async def _read_body(self, request: Request, limit: int, json_body: bool = False) -> bytes:
+        want = "application/json" if json_body else "multipart/form-data"
+        if not request.headers.get("content-type", "").lower().lstrip().startswith(want):
             raise ApiError("unsupported_media_type")
         cl = request.headers.get("content-length")
         if cl is not None:
@@ -230,6 +236,51 @@ class VisionApp:
         self.cache.put(key, out)
         return self._echo({**out, "queue_ms": queue_ms, "cached": False}, params)
 
+    async def vlm_snapshot(self, request: Request, body: bytes, t_last: float) -> dict:
+        """The current frame of a node-owned source, analysed and dropped. The caller names the source only; the response
+        never carries the frame; answers are not cached (the next frame differs)."""
+        try:
+            obj = json.loads(body.decode("utf-8"), parse_constant=_no_const)
+        except (ValueError, UnicodeDecodeError, RecursionError):
+            raise ApiError("bad_request")
+        params = self._params("VlmSnapshotParams", obj)
+        source = self.sources.get(params["source_id"])
+        if source is None:
+            raise ApiError("unknown_source")
+        now = self.clock()
+        last = self._snap_last.get(params["source_id"])
+        if last is not None and now - last < 1.0:                    # 1 snapshot per source per second
+            raise ApiError("queue_full", retry_after=1)
+        self._snap_last[params["source_id"]] = now
+        try:
+            image = await source.grab()
+        except FrameError:
+            raise ApiError("source_offline")
+        info = media.inspect_image(image)
+        question = clean_question(params["question"])
+        if not question:
+            raise ApiError("bad_request")
+        deadline = self._deadline(t_last, params)
+        base = {"source_id": params["source_id"], "mode": params["mode"], "frame_age_ms": 0.0}
+        if params["mode"] == "yesno":
+            async def work_yn() -> str:
+                for attempt in (0, 1):
+                    raw = await self.b.vlm.yesno(image, info.mime, question, attempt=attempt)
+                    ans = raw.strip().lower().rstrip(".!") if isinstance(raw, str) else ""
+                    if ans in _YESNO:
+                        return ans
+                raise ApiError("schema_violation")
+            ans, queue_ms = await self._run(self.b.vlm, PRIO_OTHER, deadline, work_yn)
+            return {**base, "answer": ans, "queue_ms": queue_ms}
+        max_tokens = params.get("max_tokens", 48)
+
+        async def work_short() -> dict:
+            raw = await self.b.vlm.short(image, info.mime, question, max_tokens)
+            text, cut = safe_line(raw.text if isinstance(raw.text, str) else "", 240)
+            return {"text": text, "truncated": bool(raw.truncated) or cut}
+        out, queue_ms = await self._run(self.b.vlm, PRIO_OTHER, deadline, work_short)
+        return {**base, **out, "queue_ms": queue_ms}
+
     async def vlm_json(self, request: Request, body: bytes, t_last: float) -> dict:
         params, image, info, question = self._vlm_in(request, body, "VlmJsonParams")
         schema = params["schema"]
@@ -318,6 +369,7 @@ class VisionApp:
 
 
 _RESULT_SCHEMA = {"vlm_yesno": "VlmYesNoResult", "vlm_short": "VlmShortResult", "vlm_json": "VlmJsonResult",
+                  "vlm_snapshot": "VlmSnapshotResult",
                   "stt": "SttResult", "detect": "DetectResult"}
 
 

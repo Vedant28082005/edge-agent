@@ -423,9 +423,9 @@ class Scheduler:
         return Routed(outs=outs, say=f"{d.name} {verb} to {shown}{pct}.")
 
     async def _perception(self, ctx: ReqCtx, text: str, trace: TurnTrace) -> Routed | None:
-        snap = self._snapshot_ref(ctx, text)
+        snaps = self._snapshot_refs(ctx, text)
         dec = self.router.route(text, self.views.get(ctx.scope).registry, has_image=ctx.images > 0, role=ctx.role,
-                                can_snapshot=snap is not None)
+                                can_snapshot=frozenset(snaps))
         if dec.kind == "other":
             return None
         trace.candidates = [c.__dict__ for c in dec.candidates]
@@ -449,9 +449,9 @@ class Scheduler:
             backend = next((b for b in self.router.avail.backends if b.supports(src)), None)
             if backend is None:
                 continue
-            # the caller's own images (RAM only, released when the turn ends); else, for yolo_jetson alone, the camera snapshot
-            # that `_snapshot_ref` authorised for this role and scope. Never both, never a snapshot for another source.
-            imgs = list(ctx.image_data) or ([snap] if snap is not None and src == "yolo_jetson" else [])
+            # the caller's own images (RAM only, released when the turn ends); else, for the sources a backend serves from a camera, the snapshot
+            # that `_snapshot_refs` authorised for this role and scope (each ref bound to the backend that built it). Never both.
+            imgs = list(ctx.image_data) or ([snaps[src]] if src in snaps else [])
             ans = await backend.answer(src, text, imgs)
             if ans.busy:                                         # queue_full / camera unusable: not a failure, try the next rung
                 trace.fallbacks.append(f"{src}:busy")
@@ -464,16 +464,22 @@ class Scheduler:
             trace.fallbacks.append(src)
         return None
 
-    def _snapshot_ref(self, ctx: ReqCtx, text: str):
-        """A camera snapshot the yolo backend allows THIS caller to take (role and room checked there), only when no image is
-        attached. Guests never; any backend without the check, or any doubt, means None (fail closed)."""
+    def _snapshot_refs(self, ctx: ReqCtx, text: str) -> dict:
+        """{router source: SnapshotRef} for the camera snapshots the backends allow THIS caller to take (role and room
+        checked in each backend's `snapshot_source`), only when no image is attached. Each ref is bound to the backend that
+        built it (its `SNAPSHOT_SOURCES`): a yolo-node camera id is never handed to the vision node or the other way round.
+        Guests never; a backend without the check, or any doubt, adds nothing (fail closed)."""
         if ctx.image_data or ctx.images > 0 or ctx.role == "guest" or ctx.trigger.guest:
-            return None
+            return {}
+        out: dict = {}
         for b in self.router.avail.backends:
-            check = getattr(b, "snapshot_source", None)
-            if check is not None and b.supports("yolo_jetson"):
-                return check(ctx.role, ctx.scope, text)
-        return None
+            check, serves = getattr(b, "snapshot_source", None), getattr(b, "SNAPSHOT_SOURCES", ())
+            if check is None or not serves:
+                continue
+            ref = check(ctx.role, ctx.scope, text)
+            if ref is not None:
+                out.update({src: ref for src in serves if src not in out})
+        return out
 
     def _sensor_text(self, out: CallOutcome) -> str:
         r = out.result

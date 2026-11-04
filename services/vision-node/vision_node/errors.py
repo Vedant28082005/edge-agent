@@ -4,7 +4,7 @@ from __future__ import annotations
 STATUS = {
     "bad_request": 400, "unauthorized": 401, "payload_too_large": 413, "unsupported_media_type": 415,
     "bad_image": 422, "bad_audio": 422, "queue_full": 429, "model_error": 500, "schema_violation": 502,
-    "vision_unavailable": 503, "timeout": 504,
+    "vision_unavailable": 503, "timeout": 504, "unknown_source": 404, "source_offline": 409,
 }
 MESSAGE = {
     "bad_request": "Invalid request.",
@@ -18,6 +18,8 @@ MESSAGE = {
     "schema_violation": "Model output did not satisfy the schema.",
     "vision_unavailable": "Model not available.",
     "timeout": "Deadline exceeded.",
+    "unknown_source": "Unknown source.",
+    "source_offline": "Source offline.",
 }
 
 
