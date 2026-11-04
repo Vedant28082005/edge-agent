@@ -23,19 +23,25 @@ first word of `ExecStart`, so the llama-server path from `~/edge-vision/config/l
    convention as `tools/setup-pi-brain.sh`). Only its SHA-256 (the verifier) goes to the vlmpi. A: create the secret if it does not exist
    and leave the verifier in a temporary file in your brain home (sudo password prompt):
    ```powershell
-   ssh -t homebench@100.82.120.100 "sudo test -s /etc/edge-agent/secrets/vision-node-api.secret && echo 'secret exists, keeping it' || { openssl rand -base64 32 | tr -d '\n' | sudo tee /etc/edge-agent/secrets/vision-node-api.secret >/dev/null; sudo chown edge-agent:edge-agent /etc/edge-agent/secrets/vision-node-api.secret; sudo chmod 600 /etc/edge-agent/secrets/vision-node-api.secret; echo 'secret created'; }; sudo cat /etc/edge-agent/secrets/vision-node-api.secret | openssl dgst -sha256 -r | cut -d' ' -f1 > ~/.vn-verifier; chmod 600 ~/.vn-verifier; echo verifier-chars: `$(wc -c < ~/.vn-verifier)"
+   ssh -t homebench@100.82.120.100 "sudo test -s /etc/edge-agent/secrets/vision-node-api.secret && echo 'secret exists, keeping it' || { openssl rand -base64 32 | tr -d '\n' | sudo tee /etc/edge-agent/secrets/vision-node-api.secret >/dev/null; sudo chown edge-agent:edge-agent /etc/edge-agent/secrets/vision-node-api.secret; sudo chmod 600 /etc/edge-agent/secrets/vision-node-api.secret; echo 'secret created'; }; sudo cat /etc/edge-agent/secrets/vision-node-api.secret | tr -d '\n' | openssl dgst -sha256 -r | cut -d' ' -f1 > ~/.vn-verifier; chmod 600 ~/.vn-verifier; echo verifier-chars: `$(wc -c < ~/.vn-verifier)"
    ```
    It should end with `verifier-chars: 65` (64 hex plus a newline). B: copy the verifier brain to vlmpi through this PC without writing
    it to disk here (it is a hash, not the secret, and nothing is printed):
    ```powershell
    scp -3 homebench@100.82.120.100:.vn-verifier vlmpi@100.122.169.70:edge-vision/secrets/verifiers/agent.sha256
    ```
-   C: fix mode, strip the newline, check, and delete the temporary file on the brain:
+   C: strip the newline into a private temporary file, move it into place, THEN set mode 600 (the `mv` brings the new file's own
+   mode, so the `chmod` must come last), check, and delete the temporary file on the brain:
    ```powershell
-   ssh vlmpi@100.122.169.70 "chmod 600 ~/edge-vision/secrets/verifiers/agent.sha256 && tr -d '\n' < ~/edge-vision/secrets/verifiers/agent.sha256 > ~/edge-vision/secrets/verifiers/agent.sha256.tmp && mv ~/edge-vision/secrets/verifiers/agent.sha256.tmp ~/edge-vision/secrets/verifiers/agent.sha256 && stat -c '%a %U %s bytes' ~/edge-vision/secrets/verifiers/agent.sha256"
+   ssh vlmpi@100.122.169.70 "umask 077 && tr -d '\n' < ~/edge-vision/secrets/verifiers/agent.sha256 > ~/edge-vision/secrets/verifiers/agent.sha256.tmp && mv ~/edge-vision/secrets/verifiers/agent.sha256.tmp ~/edge-vision/secrets/verifiers/agent.sha256 && chmod 600 ~/edge-vision/secrets/verifiers/agent.sha256 && stat -c '%a %U %s bytes' ~/edge-vision/secrets/verifiers/agent.sha256"
    ssh homebench@100.82.120.100 "shred -u ~/.vn-verifier 2>/dev/null || rm -f ~/.vn-verifier"
    ```
    Expect `600 vlmpi 64 bytes`.
+
+   **About the trailing newline.** The verifier is the SHA-256 of the secret text *without* a trailing newline, because the agent
+   strips whitespace from the secret file before sending it and the node hashes exactly what it receives. So the command in A pipes
+   the secret through `tr -d '\n'` before hashing (a plain `sha256sum secret-file` would be wrong if the file ever ends in a
+   newline). The verifier file itself may or may not end in a newline: the node strips it when reading, step C just makes it exactly 64 bytes.
 3. **sudo, once, by hand** if not done yet (user units keep running without a login):
    ```powershell
    ssh -t vlmpi@100.122.169.70 "sudo loginctl enable-linger vlmpi"

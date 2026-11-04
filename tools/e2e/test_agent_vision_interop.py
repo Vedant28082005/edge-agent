@@ -1,0 +1,148 @@
+"""Interop: the agent's real VisionNodeClient against the REAL vision-node process (mock models, real HTTP socket, real
+X-Service-Secret check, VLM-only config like the vlmpi). Proves the wire format, the health shape of a VLM-only node, and that
+off / unauthorised / unavailable nodes degrade to a fast, fixed-reason BackendAnswer instead of hanging.
+
+    .venv\\Scripts\\python.exe -m pytest tools/e2e/test_agent_vision_interop.py
+
+The two services never import each other: the node runs as a subprocess, the agent package is imported only here.
+Latency/slow/busy behaviour against scripted nodes is covered by services/agent/tests/test_sched_nodes.py."""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import io
+import json
+import os
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "services" / "agent"))
+
+from agent.sched import nodes as N  # noqa: E402
+from agent.sched.config import normalise_nodes  # noqa: E402
+from agent.sched.images import NodeImage  # noqa: E402
+
+SECRET = "interop-" + "k" * 24  # scan-ok: test fixture, not a credential
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def png() -> bytes:
+    b = io.BytesIO()
+    Image.new("RGB", (320, 240), (90, 120, 150)).save(b, "PNG")
+    return b.getvalue()
+
+
+@pytest.fixture
+def node(tmp_path):
+    port = free_port()
+    (tmp_path / "agent.sha256").write_text(hashlib.sha256(SECRET.encode()).hexdigest())
+    (tmp_path / "secret").write_text(SECRET + "\n")                     # the agent strips the newline
+    cfg = {"node": "vlmpi", "http": {"host": "127.0.0.1", "port": port},
+           "auth": {"verifier_file": str(tmp_path / "agent.sha256")}, "contracts_dir": str(ROOT / "contracts"),
+           "whisper": {"enabled": False}, "yolo": {"enabled": False}, "limits": {"vlm_max_side": 224}}
+    (tmp_path / "node.json").write_text(json.dumps(cfg))
+    svc = ROOT / "services" / "vision-node"
+    proc = subprocess.Popen([sys.executable, "-m", "vision_node", "--mock", "--config", str(tmp_path / "node.json")],
+                            cwd=svc, env={**os.environ, "PYTHONPATH": str(svc)},
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    url = f"http://127.0.0.1:{port}"
+    for _ in range(100):
+        try:
+            urllib.request.urlopen(url + "/health", timeout=1).read()
+            break
+        except OSError:
+            time.sleep(0.1)
+    else:
+        proc.kill()
+        pytest.fail("vision-node did not start")
+    yield {"url": url, "secret_file": str(tmp_path / "secret"), "proc": proc}
+    if proc.poll() is None:
+        proc.terminate()
+        proc.wait(timeout=10)
+
+
+def client(node, secret=None, timeout_s=5.0):
+    cfg = normalise_nodes({"vision": {"enabled": True, "base_url": node["url"], "secret_file": node["secret_file"],
+                                      "timeout_s": timeout_s}})
+    if secret is None:
+        (c,) = N.build_backends(cfg)
+        return c
+    return N.VisionNodeClient(node["url"], secret, timeout_s)
+
+
+IMG = NodeImage("img_01", "image/png", png())
+
+
+def test_vlm_only_node_is_healthy_for_the_agent(node):
+    async def go():
+        c = client(node)
+        try:
+            return await c.health()
+        finally:
+            await c.aclose()
+    ok, mem = asyncio.run(go())
+    assert ok is True and mem > 400
+
+
+def test_yesno_short_json_roundtrip(node):
+    async def go():
+        c = client(node)
+        try:
+            return [await c.answer(s, "is there a person in the room?", [IMG]) for s in ("vlm_yesno", "vlm_short", "vlm_json")]
+        finally:
+            await c.aclose()
+    for a in asyncio.run(go()):
+        assert a.ok and a.text and not a.busy, a.reason
+
+
+def test_disabled_yolo_fallback_fails_fast_with_a_fixed_reason(node):
+    async def go():
+        c = client(node)
+        try:
+            return await c.answer("yolo_pi", "is anyone there?", [IMG])
+        finally:
+            await c.aclose()
+    t0 = time.monotonic()
+    a = asyncio.run(go())
+    assert not a.ok and a.reason == "vision_unavailable" and time.monotonic() - t0 < 3
+
+
+def test_wrong_secret_is_unauthorized_not_a_hang(node):
+    async def go():
+        c = client(node, secret="wrong-" + "x" * 16)  # scan-ok: test fixture
+        try:
+            return await c.answer("vlm_yesno", "q?", [IMG])
+        finally:
+            await c.aclose()
+    t0 = time.monotonic()
+    a = asyncio.run(go())
+    assert not a.ok and a.reason == "unauthorized" and time.monotonic() - t0 < 3
+
+
+def test_node_off_is_reported_as_unreachable_not_as_a_timeout(node):
+    node["proc"].terminate()
+    node["proc"].wait(timeout=10)
+
+    async def go():
+        c = client(node, timeout_s=20.0)
+        try:
+            return await c.answer("vlm_yesno", "is anyone there?", [IMG]), await c.health()
+        finally:
+            await c.aclose()
+    t0 = time.monotonic()
+    a, (ok, _) = asyncio.run(go())
+    assert not a.ok and a.reason == "unreachable" and ok is False
+    assert time.monotonic() - t0 < 15          # well under the 20 s call timeout (a refused connect on Windows takes ~2 s each)

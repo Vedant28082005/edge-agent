@@ -6,5 +6,15 @@
   "hub_secret_file": "/etc/edge-agent/secrets/agent.secret",
   "llm_url": "http://host.docker.internal:8080",
   "db_path": "/var/lib/edge-agent/agent.sqlite",
-  "api_verifier_file": "/etc/edge-agent/secrets/agent-verifiers/agent-api.sha256"
+  "api_verifier_file": "/etc/edge-agent/secrets/agent-verifiers/agent-api.sha256",
+  "sched": {
+    "nodes": {
+      "vision": {
+        "enabled": true,
+        "base_url": "http://100.122.169.70:8300",
+        "secret_file": "/etc/edge-agent/secrets/vision-node-api.secret",
+        "timeout_s": 30
+      }
+    }
+  }
 }

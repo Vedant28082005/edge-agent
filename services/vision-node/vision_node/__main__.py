@@ -48,9 +48,14 @@ def main(argv: list[str] | None = None) -> int:
 
     contract = Contract(cfg.contracts_dir)
     if args.mock:
-        from .backends import mock_backends
+        from .backends import DisabledBackend, mock_backends
         from .sysinfo import MockSysInfo
-        app = create_app(cfg, mock_backends(), contract=contract, auth=auth, sysinfo=MockSysInfo(), mock=True)
+        be = mock_backends()
+        if not cfg.whisper_enabled:                  # the mock honours the same switches as the real node (VLM-only runs)
+            be.stt = DisabledBackend(cfg.whisper_model_name)
+        if not cfg.yolo_enabled:
+            be.detect = DisabledBackend(cfg.yolo_model_name)
+        app = create_app(cfg, be, contract=contract, auth=auth, sysinfo=MockSysInfo(), mock=True)
         log.info("MOCK mode: deterministic fake models")
     else:
         from .backends import Backends, DisabledBackend
