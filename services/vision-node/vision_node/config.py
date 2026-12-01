@@ -17,6 +17,7 @@ class Config:
     port: int = 8300
     verifier_file: str = "/etc/edge-agent/secrets/verifiers/agent.sha256"
     snapshot_verifier_file: str | None = None   # optional second caller (presence node): yes/no snapshots only
+    stt_verifier_file: str | None = None        # optional third caller (gateway): POST /v1/stt only
     contracts_dir: str | None = None
     llama_url: str = "http://127.0.0.1:8081"
     llama_model_name: str = "qwen3-vl-2b-q4"

@@ -348,6 +348,9 @@ legend { color: var(--ink-2); font-size: 13px; }
 .composer textarea { flex: 1; min-width: 0; border: 0; background: transparent; resize: none; outline: none; padding: 8px 0; line-height: 24px; min-height: 40px; max-height: 152px; overflow-y: auto; }
 .composer textarea:focus-visible { outline: none; }
 .composer .send { width: 40px; height: 40px; min-height: 40px; padding: 0; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: var(--accent); border-color: var(--accent); color: var(--on-accent); flex-shrink: 0; }
+.composer .mic { width: 40px; height: 40px; min-height: 40px; padding: 0; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; background: transparent; border-color: var(--line-strong); color: var(--ink); }
+.composer .mic.recording { background: var(--risk); border-color: var(--risk); color: var(--on-accent); }
+.mic-status { margin: var(--space-1) 0 0; text-align: center; font-size: 12px; color: var(--ink-3); }
 .composer .send:disabled { background: var(--surface-3); border-color: var(--line-strong); color: var(--ink-3); opacity: 1; }
 .hint { margin: var(--space-1) 0 0; text-align: center; font-size: 12px; color: var(--ink-3); }
 @media (max-width: 599px) { .hint { display: none; } .greeting { font-size: 32px; line-height: 36px; } }

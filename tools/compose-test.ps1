@@ -41,11 +41,11 @@ Check 'exactly one network' (@($cfg.networks.PSObject.Properties.Name).Count -eq
 # --- secrets: which service may mount which file ---------------------------------------------------------------------
 $allowed = @{
     'device-hub' = @('/h/secrets/device-hub.secret', '/h/secrets/hub-mqtt.password', '/h/secrets/hub-verifiers')
-    'gateway'    = @('/h/secrets/gateway.secret', '/h/secrets/agent-api.secret', '/h/secrets/verifiers')
+    'gateway'    = @('/h/secrets/gateway.secret', '/h/secrets/agent-api.secret', '/h/secrets/verifiers', '/h/secrets/gateway-vision.secret')
     'agent'      = @('/h/secrets/agent.secret', '/h/secrets/agent-verifiers', '/h/secrets/vision-node-api.secret')
     'mosquitto'  = @()
 }
-$secretNames = 'device-hub.secret', 'hub-mqtt.password', 'hub-verifiers', 'gateway.secret', 'agent-api.secret', 'verifiers', 'agent.secret', 'agent-verifiers', 'vision-node-api.secret'  # scan-ok: test fixture, not a credential
+$secretNames = 'device-hub.secret', 'hub-mqtt.password', 'hub-verifiers', 'gateway.secret', 'agent-api.secret', 'verifiers', 'agent.secret', 'agent-verifiers', 'vision-node-api.secret', 'gateway-vision.secret'  # scan-ok: test fixture, not a credential
 foreach ($n in $names) {
     $src = @($svc.$n.volumes | ForEach-Object { $_.source.Replace('\', '/') })
     $mine = @($src | Where-Object { $_ -like '/h/secrets*' })
@@ -60,6 +60,7 @@ foreach ($n in $names) {
 }
 Check 'device-hub has no agent-api secret/verifier' (-not (@($svc.'device-hub'.volumes.source) -match 'agent-api|agent-verifiers'))
 Check 'agent has no gateway secret' (-not (@($svc.agent.volumes.source) -match 'gateway\.secret|device-hub\.secret|agent-api\.secret|/verifiers|hub-verifiers'))
+Check 'only the gateway mounts its vision secret' (-not (@('device-hub', 'agent', 'mosquitto') | Where-Object { @($svc.$_.volumes.source) -match 'gateway-vision' }))
 Check 'only the agent mounts the vision-node secret' (-not (@('device-hub', 'gateway', 'mosquitto') | Where-Object { @($svc.$_.volumes.source) -match 'vision-node-api' }))
 Check 'gateway cannot read the hub MQTT password or agent secret' (-not (@($svc.gateway.volumes.source) -match 'hub-mqtt|agent\.secret|hub-verifiers'))
 

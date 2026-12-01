@@ -428,7 +428,12 @@ class FakeAgent:
 
 
 class FakeVision:
-    def __init__(self) -> None:
+    """The speech operation of vision-node (POST /v1/stt) plus /health. `secret` is what the gateway must present."""
+
+    def __init__(self, secret: str = "mock-gateway-vision-secret-000") -> None:  # scan-ok: mock only
+        self.secret = secret
+        self.status = 0                       # tests: force an error status
+        self.parts: list[list[str]] = []
         self.received: list[int] = []
         self.fail = False
         app = FastAPI(docs_url=None, openapi_url=None)
@@ -437,13 +442,18 @@ class FakeVision:
         async def health():
             return {"mem_available_mb": 1500, "queue_depth": 0, "busy": False, "temp_c": 51.5, "models": ["whisper"]}
 
-        @app.post("/transcribe")
-        async def transcribe(request: Request):
+        @app.post("/v1/stt")
+        async def stt(request: Request):
+            if request.headers.get("x-service-secret") != self.secret:
+                return JSONResponse({"error": "unauthorized", "message": "x"}, status_code=401)
             body = await request.body()
             self.received.append(len(body))
+            self.parts.append([n for n in ("params", "audio") if f'name="{n}"'.encode() in body])
+            if self.status:
+                return JSONResponse({"error": "x", "message": "x"}, status_code=self.status)
             if self.fail:
                 return JSONResponse({"error": "vision_unavailable"}, status_code=503)
-            return {"text": "turn on the bedroom light", "duration_ms": 900, "filtered": False}
+            return {"text": "turn on the bedroom light", "duration_ms": 900, "filtered": False, "latency_ms": 2100.0, "queue_ms": 0.0}
         self.app = app
 
 
@@ -473,7 +483,7 @@ def build_mock(cfg: Config | None = None, *, data_dir: str | None = None, clock=
     hub, agent, vision = FakeHub(secrets.token_urlsafe(24)), FakeAgent(secrets.token_urlsafe(24)), FakeVision()
     SECRETS.add(agent.secret)
     ctx = build_ctx(cfg, transports={"hub": asgi(hub.app), "agent": asgi(agent.app), "vision": asgi(vision.app)},
-                    hub_secret=hub.secret, agent_secret=agent.secret, clock=clock or time.time, db_path=":memory:", agent_push=False)
+                    hub_secret=hub.secret, agent_secret=agent.secret, vision_secret=vision.secret, clock=clock or time.time, db_path=":memory:", agent_push=False)
     internal = create_internal_app(ctx)
     hub.consume_client = httpx.AsyncClient(base_url="http://gateway-internal", transport=asgi(internal),
                                            headers={"X-Service-Secret": dh_secret})

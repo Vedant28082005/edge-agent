@@ -14,11 +14,17 @@ import sys
 
 GATEWAY = "/etc/edge-agent/config/gateway.json"
 AGENT = "/etc/edge-agent/config/agent.json"
+OLD_VISION_URL, VISION_URL = "http://pi-vision:8300", "http://100.122.169.70:8300"
 GONE = "yolo"                                         # the removed upstream / scheduler node (v24 migration only)
 
 
 def migrate_gateway(cfg: dict) -> list:
-    return [GONE] if cfg.pop(GONE, None) is not None else []
+    changed = [GONE] if cfg.pop(GONE, None) is not None else []
+    vision = cfg.get("vision")
+    if isinstance(vision, dict) and vision.get("url") == OLD_VISION_URL:       # speech now goes to the vlmpi
+        vision["url"] = VISION_URL
+        changed.append(f"vision.url -> {VISION_URL}")
+    return changed
 
 
 def migrate_agent(cfg: dict) -> list:
@@ -44,7 +50,7 @@ def apply(path: str, change) -> None:
         cfg = json.load(f)
     removed = change(cfg)
     if not removed:
-        print(f"{path}: nothing to remove")
+        print(f"{path}: nothing to change")
         return
     backup = path + ".pre-v24"
     if not os.path.exists(backup):
@@ -52,7 +58,7 @@ def apply(path: str, change) -> None:
     text = json.dumps(cfg, indent=2) + "\n"
     with open(path, "w", encoding="utf-8") as f:
         f.write(text)
-    print(f"{path}: removed {', '.join(removed)} (backup {backup})")
+    print(f"{path}: changed {', '.join(removed)} (backup {backup})")
 
 
 if __name__ == "__main__":

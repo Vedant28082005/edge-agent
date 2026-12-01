@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Edge Agent Gateway API
-  version: 3.0.0
+  version: 3.0.1
   description: |
     User-facing API served by the gateway (pi-brain :8000, HTTPS via `tailscale serve`).
     Auth: JWT access + refresh. Roles: admin, member, guest.
@@ -278,7 +278,8 @@ paths:
       tags: [chat]
       operationId: uploadVoice
       description: |
-        Audio is proxied to vision-node `/transcribe` (multipart field `audio`). The audio is dropped after transcription;
+        Audio is proxied to vision-node `POST /v1/stt` (vision-node-internal 2.1.0) with the gateway's own secret, which is
+        scoped to that operation. 60 s of audio at most; a busy node is 429, unusable audio 415. The audio is dropped after transcription;
         only the transcript is kept, under the returned `audio_ref`, for use in `/chat` (single use, 120 s TTL).
         Limits: 10 MiB, container `wav`, `webm`, `m4a` or `aac` (sniffed, not trusted from the Content-Type); other types are 415.
       requestBody:

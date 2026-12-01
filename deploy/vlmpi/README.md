@@ -119,7 +119,7 @@ with that config simply finds the node has no snapshot (a 404 is handled neutral
 ## Presence node: a hub motion sensor, camera-free demo
 
 `services/presence-node` (see its README) asks vision-node about the `livingroom` source every 45 s (`poll_s`) and reports
-`motion` to the hub. **Unknown is shown as the node being offline, never as "empty".** It needs vision-node contract 2.0.0.
+`motion` to the hub. **Unknown is shown as the node being offline, never as "empty".** It needs vision-node contract 2.1.0.
 Memory: about 40 MB `[est]`; one yes/no costs about 3.5 s `[measured]` of the single model slot per poll.
 
 Run the steps in order. Steps 3 to 6 should take under 10 minutes (the provisioning session expires).
@@ -132,7 +132,7 @@ Run the steps in order. Steps 3 to 6 should take under 10 minutes (the provision
    ```powershell
    ssh vlmpi@100.122.169.70 "mv ~/edge-vision/config/vision-node.json.new ~/edge-vision/config/vision-node.json && systemctl --user restart vision-node && sleep 5 && curl -s http://100.122.169.70:8300/health"
    ```
-   `/health` shows `"contract_version":"2.0.0"`.
+   `/health` shows `"contract_version":"2.1.0"`.
 3. Provision the node from the PC (asks for the admin password; writes git-ignored credentials, prints node id and broker):
    ```powershell
    tools\sim-node\provision-sim.ps1 -NodeId presence-livingroom -GatewayUrl https://<pi-brain gateway url>
@@ -186,3 +186,7 @@ Speech smoke test (uses the sample clip on the vlmpi):
 ```powershell
 toolsision-node-smoke.ps1 -Transcribe
 ```
+
+**Speech from the dashboard.** The gateway calls `POST /v1/stt` with its own key (`gateway-vision.secret` on the brain, only its hash
+at `~/edge-vision/secrets/verifiers/gateway.sha256`). The dashboard records, converts to 16 kHz mono WAV in the browser and shows the
+transcript for you to send, so ffmpeg is not needed for it. Steps: `deploy/runbooks/v24.md`.

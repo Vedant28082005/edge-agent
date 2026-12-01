@@ -43,6 +43,7 @@ class Ctx:
     agent_push: bool = True                       # subscribe to the agent GET /v1/events (agent-internal.yaml)
     auto: Automations | None = None
     autostart: bool = False                       # start background subscribers from the app lifespan
+    vision_secret: str | None = field(default=None, repr=False)
 
     def start(self, retry_s: float = 1.0) -> None:
         self.stop = asyncio.Event()
@@ -78,6 +79,7 @@ class Ctx:
 
 
 def build_ctx(cfg: Config, *, transports: dict | None = None, hub_secret: str | None = None, agent_secret: str | None = None, clock=time.time,
+              vision_secret: str | None = None,
               db_path: str | None = None, agent_push: bool = True) -> Ctx:
     """`transports` (tests, --mock): per-upstream httpx transports, so nothing touches the network."""
     tr = transports or {}
@@ -95,6 +97,11 @@ def build_ctx(cfg: Config, *, transports: dict | None = None, hub_secret: str | 
     hub = HubClient(cfg.hub.url, secret, cfg.hub.timeout_s, tr.get("hub"))
     agent = AgentClient(cfg.agent.url, agent_secret, cfg.agent.timeout_s, tr.get("agent"))
     vision = JsonClient("vision-node", cfg.vision.url, cfg.vision.timeout_s, None, tr.get("vision"))
+    # sent on speech-to-text calls only (never on the open /health probe); absent = voice answers 502
+    if vision_secret is None:
+        vision_secret = read_secret_file(cfg.vision_secret_file, "gateway->vision")
+    else:
+        SECRETS.add(vision_secret)
     bc = Broadcaster(cfg.ws_queue)
     media = MediaStore(cfg.media_ttl_s, cfg.media_max_total_bytes, cfg.media_max_per_user, clock)
     actions = ActionLog(db)
@@ -105,4 +112,4 @@ def build_ctx(cfg: Config, *, transports: dict | None = None, hub_secret: str | 
     tickets = WsTickets(cfg.ticket_ttl_s, clock)
     auto = Automations(db, hub, auth, bc, actions, cfg, clock)
     return Ctx(cfg, db, auth, hub, agent, vision, media, bc, confirm, profiles, limiter_, tickets, actions, clock,
-               agent_push=agent_push, auto=auto)
+               agent_push=agent_push, auto=auto, vision_secret=vision_secret)

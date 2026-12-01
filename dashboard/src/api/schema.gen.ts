@@ -229,7 +229,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * @description Audio is proxied to vision-node `/transcribe` (multipart field `audio`). The audio is dropped after transcription;
+         * @description Audio is proxied to vision-node `POST /v1/stt` (vision-node-internal 2.1.0) with the gateway's own secret, which is
+         *     scoped to that operation. 60 s of audio at most; a busy node is 429, unusable audio 415. The audio is dropped after transcription;
          *     only the transcript is kept, under the returned `audio_ref`, for use in `/chat` (single use, 120 s TTL).
          *     Limits: 10 MiB, container `wav`, `webm`, `m4a` or `aac` (sniffed, not trusted from the Content-Type); other types are 415.
          */

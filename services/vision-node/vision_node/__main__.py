@@ -46,14 +46,20 @@ def main(argv: list[str] | None = None) -> int:
         log.warning("INSECURE: caller authentication is disabled (--insecure-no-auth, mock only)")
     else:
         auth = CallerAuth(cfg.verifier_file)        # refuses to start without a verifier
-    snapshot_auth = None
-    if auth is not None and cfg.snapshot_verifier_file:
-        if Path(cfg.snapshot_verifier_file).is_file():
-            snapshot_auth = CallerAuth(cfg.snapshot_verifier_file)        # a bad file refuses to start
-            if snapshot_auth.same_secret_as(auth):
-                raise SystemExit("vision-node: the snapshot caller must not share the agent's secret")
-        else:
-            log.warning("snapshot_verifier_file is configured but missing: the presence caller is disabled")
+    def extra_caller(path, name):
+        """A narrow second or third caller: optional; a bad verifier or one shared with another caller refuses to start."""
+        if auth is None or not path:
+            return None
+        if not Path(path).is_file():
+            log.warning("the %s verifier is configured but missing: that caller is disabled", name)
+            return None
+        return CallerAuth(path)
+
+    snapshot_auth = extra_caller(cfg.snapshot_verifier_file, "presence")
+    stt_auth = extra_caller(cfg.stt_verifier_file, "gateway")
+    callers = [c for c in (auth, snapshot_auth, stt_auth) if c is not None]
+    if any(a.same_secret_as(b) for i, a in enumerate(callers) for b in callers[i + 1:]):
+        raise SystemExit("vision-node: callers must not share a secret")
 
     contract = Contract(cfg.contracts_dir)
     if args.mock:
@@ -63,7 +69,7 @@ def main(argv: list[str] | None = None) -> int:
         if not cfg.whisper_enabled:                  # the mock honours the same switches as the real node (VLM-only runs)
             be.stt = DisabledBackend(cfg.whisper_model_name)
         app = create_app(cfg, be, contract=contract, auth=auth, sysinfo=MockSysInfo(), mock=True,
-                         snapshot_auth=snapshot_auth)
+                         snapshot_auth=snapshot_auth, stt_auth=stt_auth)
         log.info("MOCK mode: deterministic fake models")
     else:
         from .backends import Backends, DisabledBackend
@@ -71,7 +77,7 @@ def main(argv: list[str] | None = None) -> int:
         be = Backends(LlamaVlm(cfg.llama_url, cfg.llama_model_name, cfg.vlm_max_side),
                       WhisperStt(cfg.whisper_url, cfg.whisper_model_name) if cfg.whisper_enabled
                       else DisabledBackend(cfg.whisper_model_name))
-        app = create_app(cfg, be, contract=contract, auth=auth, snapshot_auth=snapshot_auth)
+        app = create_app(cfg, be, contract=contract, auth=auth, snapshot_auth=snapshot_auth, stt_auth=stt_auth)
 
     import uvicorn
     log.info("vision-node (contract %s) listening on http://%s:%d", contract.version, cfg.host, cfg.port)

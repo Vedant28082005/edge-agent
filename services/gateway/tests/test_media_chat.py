@@ -161,6 +161,23 @@ def test_voice_limits_and_vision_failure(gw):
     assert r.status_code == 429 and int(r.headers["retry-after"]) >= 1
 
 
+def test_voice_calls_the_speech_operation_with_its_own_key(gw):
+    h = gw.h("guest")
+    r = gw.pub.post("/voice", files={"audio": ("my secret name.wav", WAV, "audio/wav")}, headers=h)
+    assert r.status_code == 200 and gw.m.vision.parts[-1] == ["params", "audio"]       # contract shape: two parts
+    for status, code, error in ((429, 429, "rate_limited"), (422, 415, "unsupported_media_type"), (401, 502, "vision_unavailable"),
+                                (503, 502, "vision_unavailable")):
+        gw.m.vision.status = status
+        r = gw.pub.post("/voice", files={"audio": ("a.wav", WAV, "audio/wav")}, headers=h)
+        assert r.status_code == code and r.json()["error"] == error, status
+    gw.m.vision.status = 0
+    gw.ctx.vision_secret = None                                                        # not configured: no call at all
+    n = len(gw.m.vision.received)
+    r = gw.pub.post("/voice", files={"audio": ("a.wav", WAV, "audio/wav")}, headers=h)
+    assert r.status_code == 502 and len(gw.m.vision.received) == n
+    assert "mock-gateway-vision" not in repr(gw.ctx)
+
+
 # ------------------------------------------------------------------ health, memory
 def test_health_aggregates_with_partial_results(gw):
     rows = {n["name"]: n for n in gw.pub.get("/system/health", headers=gw.h("guest")).json()["nodes"]}

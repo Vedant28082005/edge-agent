@@ -131,6 +131,8 @@ else
   echo "TODO verifier: write the 64 hex characters (sha256 of the agent secret, no trailing newline) to"
   echo "     $BASE/secrets/verifiers/agent.sha256 and chmod 600 it"
 fi
+[ -s "$BASE/secrets/verifiers/gateway.sha256" ] \
+  || echo "TODO gateway speech verifier: $BASE/secrets/verifiers/gateway.sha256 (deploy/runbooks/v24.md)"
 echo "TODO once, by hand with sudo:  sudo loginctl enable-linger $(id -un)"
 echo "Then:  systemctl --user enable --now llama-vision whisper-vision vision-node      (nothing has been started)"
 echo "Presence node (optional): set broker_host in config/presence.json, copy creds into creds/presence/, then"

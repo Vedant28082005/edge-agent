@@ -45,9 +45,10 @@ def _no_const(_c: str) -> Any:
 class VisionApp:
     def __init__(self, cfg: Config, backends: Backends, contract: Contract, auth: CallerAuth | None,
                  sysinfo=None, mock: bool = False, clock: Callable[[], float] = time.monotonic,
-                 snapshot_auth: CallerAuth | None = None):
+                 snapshot_auth: CallerAuth | None = None, stt_auth: CallerAuth | None = None):
         self.cfg, self.b, self.contract, self.auth, self.mock = cfg, backends, contract, auth, mock
         self.snapshot_auth = snapshot_auth       # the presence node: POST /v1/vlm/snapshot with mode yesno, nothing else
+        self.stt_auth = stt_auth                 # the gateway: POST /v1/stt, nothing else
         self.sys = sysinfo or ProcSysInfo()
         self.sched = Scheduler(max_waiting=cfg.max_waiting)
         self.cache = AnswerCache(ttl_s=cfg.cache_ttl_s)
@@ -70,8 +71,8 @@ class VisionApp:
         return Starlette(routes=routes)
 
     def _authed(self, request: Request, op: str = "") -> str:
-        """Returns the caller: "agent" (every operation) or "presence" (only the snapshot operation; vlm_snapshot further
-        limits it to mode yesno). Anything else is 401."""
+        """Returns the caller: "agent" (every operation), "presence" (only the snapshot operation; vlm_snapshot further
+        limits it to mode yesno) or "gateway" (only speech to text). Anything else is 401."""
         if self.auth is None:
             return "agent"
         presented = request.headers.get("x-service-secret")
@@ -79,6 +80,8 @@ class VisionApp:
             return "agent"
         if op == "vlm_snapshot" and self.snapshot_auth is not None and self.snapshot_auth.check(presented):
             return "presence"
+        if op == "stt" and self.stt_auth is not None and self.stt_auth.check(presented):
+            return "gateway"
         raise ApiError("unauthorized")
 
     @staticmethod
@@ -354,8 +357,10 @@ _RESULT_SCHEMA = {"vlm_yesno": "VlmYesNoResult", "vlm_short": "VlmShortResult", 
 
 
 def create_app(cfg: Config, backends: Backends, *, contract: Contract | None = None, auth: CallerAuth | None,
-               sysinfo=None, mock: bool = False, snapshot_auth: CallerAuth | None = None) -> Starlette:
-    va = VisionApp(cfg, backends, contract or Contract(cfg.contracts_dir), auth, sysinfo, mock, snapshot_auth=snapshot_auth)
+               sysinfo=None, mock: bool = False, snapshot_auth: CallerAuth | None = None,
+               stt_auth: CallerAuth | None = None) -> Starlette:
+    va = VisionApp(cfg, backends, contract or Contract(cfg.contracts_dir), auth, sysinfo, mock, snapshot_auth=snapshot_auth,
+                   stt_auth=stt_auth)
     app = va.starlette()
     app.state.vision = va
     return app

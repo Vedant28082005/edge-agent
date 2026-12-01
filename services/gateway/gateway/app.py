@@ -748,11 +748,20 @@ def create_public_app(ctx: Ctx) -> FastAPI:
         data = await read_upload(audio, cfg.max_audio_bytes)
         if not sniff_audio(data):                            # the container is sniffed; the Content-Type is not trusted
             raise ApiError(415, "unsupported_media_type", "wav, webm, m4a or aac only")
-        status, res = await ctx.vision.call("POST", "/transcribe", files={"audio": (audio.filename or "audio", data, "application/octet-stream")})
+        if not ctx.vision_secret:
+            raise ApiError(502, "vision_unavailable", "speech to text is not configured")
+        # vision-node POST /v1/stt (2.1.0): exactly two parts; neither the caller's file name nor its content type is passed on
+        status, res = await ctx.vision.call("POST", "/v1/stt", headers={"X-Service-Secret": ctx.vision_secret},
+                                            files={"params": (None, "{}", "application/json"),
+                                                   "audio": ("audio", data, "application/octet-stream")})
         del data
-        if status != 200 or not isinstance(res, dict):
+        if status == 429:
+            raise ApiError(429, "rate_limited", "speech to text is busy", {"Retry-After": "3"})
+        if status == 422:
+            raise ApiError(415, "unsupported_media_type", "the audio could not be used (60 s at most)")
+        if status != 200 or not isinstance(res, dict) or not isinstance(res.get("text"), str):
             raise ApiError(502, "vision_unavailable", "vision-node could not transcribe")
-        text = str(res.get("text") or "")[:4000]
+        text = res["text"][:4000]
         ref = ctx.media.put(u.user_id, "voice", None, "text/plain", text)  # transcript only; the audio is already dropped
         if ref is None:
             raise ApiError(429, "too_many_uploads", "too many held uploads", {"Retry-After": str(cfg.media_ttl_s)})

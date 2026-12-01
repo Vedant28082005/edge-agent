@@ -30,6 +30,7 @@ class Config:
     vision: Upstream = field(default_factory=lambda: Upstream("http://pi-vision:8300", 30.0))
     hub_secret_file: str = "/etc/edge-agent/secrets/gateway.secret"
     agent_secret_file: str = "/etc/edge-agent/secrets/agent-api.secret"     # gateway -> agent (agent-internal.yaml)
+    vision_secret_file: str = "/etc/edge-agent/secrets/gateway-vision.secret"  # gateway -> vision-node: POST /v1/stt only
     verifier_dir: str = "/etc/edge-agent/secrets/verifiers"   # <service>.sha256 (device-hub.sha256)
     access_ttl_s: int = 900
     refresh_ttl_s: int = 14 * 86400

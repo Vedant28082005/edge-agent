@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Edge Agent vision-node Internal API
-  version: 2.0.0
+  version: 2.1.0
   description: |
     SERVICE-TO-SERVICE ONLY. How the agent reaches vision-node (`pi-vision`: Qwen3-VL-2B behind llama-server and whisper.cpp,
     behind one priority queue). Changing this file requires bumping info.version. The Python client lives in the agent behind the
@@ -75,6 +75,12 @@ info:
     header `X-Service-Secret` carries it. Scope `presence` allows exactly `POST /v1/vlm/snapshot` with `mode: yesno`; every other
     operation and `mode: short` answer 401 `unauthorized`. It shares the per-source rate limit and the one-job-at-a-time queue
     with the agent. The two verifiers must differ (the node refuses to start otherwise).
+
+    **Version 2.1.0 (additive): a third caller, the gateway, for speech to text.** It has its OWN secret (never the agent's or
+    the presence node's: one secret per calling service); the node holds only that secret's SHA-256 verifier (optional config
+    `auth.stt_verifier_file`; absent = no such caller). Scope `gateway` allows exactly `POST /v1/stt`; every other operation
+    answers 401. All verifiers must differ (the node refuses to start otherwise).
+
     **Version 2.0.0 (breaking): object detection was removed from the project.** The detection operation, its request and
     result shapes and its router source are gone; the node answers it like any unknown path. Everything else is unchanged,
     and its only caller, the agent, no longer calls it. Multimodality is the VLM and speech to text.
@@ -87,7 +93,7 @@ tags:
   - name: vlm
     description: Qwen3-VL-2B questions about an image. Scope agent.
   - name: stt
-    description: whisper.cpp speech-to-text. Scope agent.
+    description: whisper.cpp speech-to-text. Scopes agent and gateway.
   - name: system
     description: Health. Open.
 paths:
@@ -238,7 +244,8 @@ paths:
     post:
       tags: [stt]
       operationId: visionStt
-      x-scopes: [agent]
+      x-scopes: [agent, gateway]
+      security: [{agentSecret: []}, {gatewaySecret: []}]
       description: |
         Speech to text (whisper.cpp, English model). Multipart parts: `params` (JSON, `SttParams`, may be `{}`) and
         `audio` (binary: `audio/wav`, `audio/webm`, `audio/mp4` for m4a, `audio/aac`; converted to 16 kHz mono
@@ -271,6 +278,13 @@ paths:
         '504': {$ref: '#/components/responses/Error'}
 components:
   securitySchemes:
+    gatewaySecret:
+      type: apiKey
+      in: header
+      name: X-Service-Secret
+      description: |
+        gateway-to-vision-node secret (file /etc/edge-agent/secrets/gateway-vision.secret on pi-brain, mode 600, owned by the
+        gateway user). Scope `gateway`: only `POST /v1/stt`. Different from every other secret.
     presenceSecret:
       type: apiKey
       in: header

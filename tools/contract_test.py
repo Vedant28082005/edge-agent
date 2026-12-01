@@ -436,7 +436,7 @@ for _fname in ("vision-node-internal",):
         print(f"FAIL openapi/{_fname}.yaml: {str(e)[:120]}")
     _f2 = failures
     # vision-node 1.2.0 has one extra, narrow caller (presence): allowed on POST /v1/vlm/snapshot and nowhere else
-    _schemes = ["agentSecret", "presenceSecret"]
+    _schemes = ["agentSecret", "gatewaySecret", "presenceSecret"]
     if sorted(_spec["components"]["securitySchemes"]) != _schemes or _spec.get("security") != [{"agentSecret": []}]:
         failures += 1
         print(f"FAIL {_fname}: exactly the schemes {_schemes} with agentSecret the default security")
@@ -455,6 +455,8 @@ for _fname in ("vision-node-internal",):
                     print(f"FAIL {_fname} {label}: /health must be GET, security [] and x-scopes [open]")
                 continue
             _want_sec, _want_scopes = [{"agentSecret": []}], ["agent"]
+            if _fname == "vision-node-internal" and path == "/v1/stt":              # 2.1.0: the gateway, speech only
+                _want_sec, _want_scopes = [{"agentSecret": []}, {"gatewaySecret": []}], ["agent", "gateway"]
             if _fname == "vision-node-internal" and path == "/v1/vlm/snapshot":
                 _want_sec, _want_scopes = [{"agentSecret": []}, {"presenceSecret": []}], ["agent", "presence"]
             if sec != _want_sec or scopes != _want_scopes:

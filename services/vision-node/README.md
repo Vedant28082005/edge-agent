@@ -1,6 +1,6 @@
 # vision-node (pi-vision, port 8300)
 
-Implements `contracts/openapi/vision-node-internal.yaml` (v2.0.0) **exactly**: `GET /health` (open) and, behind
+Implements `contracts/openapi/vision-node-internal.yaml` (v2.1.0) **exactly**: `GET /health` (open) and, behind
 `X-Service-Secret`, `POST /v1/vlm/yesno`, `/v1/vlm/short`, `/v1/vlm/json`, `/v1/vlm/snapshot`, `/v1/stt`. The agent is the only
 caller. The node reaches **llama-server (Qwen3-VL-2B + mmproj)** and **whisper.cpp (base.en)** over loopback; clients never do.
 
@@ -67,3 +67,6 @@ second. The agent MUST check role and room scope before calling. Tests: `tests/t
 **Second caller (1.2.0).** `auth.snapshot_verifier_file` (optional) is the SHA-256 verifier of the presence node's own secret. It may
 only call `POST /v1/vlm/snapshot` with mode `yesno`; everything else is 401. It must differ from the agent's. Missing file: no such
 caller (a warning); malformed file: the node refuses to start. Tests: `tests/test_presence_caller.py`.
+
+**Third caller (2.1.0).** `auth.stt_verifier_file` (optional) is the verifier of the gateway's own secret; it may only call
+`POST /v1/stt`. All verifiers must differ. Tests: `tests/test_gateway_caller.py`.
