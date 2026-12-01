@@ -125,8 +125,9 @@ class ReqCtx:
             return task.result()
         finally:
             waiter.cancel()
-            if not task.done():                              # the turn task itself was cancelled (shutdown)
-                task.cancel()
+            if not task.done():                              # the turn was cancelled (shutdown, request deadline): wait for
+                task.cancel()                                # the cancel to finish, so the connection is closed before we go on
+                await asyncio.gather(task, return_exceptions=True)
 
     def drop_images(self) -> None:
         """Release the image bytes (called when the turn ends). They are never persisted, logged or kept in a trace."""

@@ -196,6 +196,13 @@ class ChatService:
             except asyncio.CancelledError:
                 pass
 
+    async def _bounded(self, ctx: ReqCtx, aw):
+        """(S15 v23) An LLM await under the request deadline. On timeout the call is CANCELLED, not abandoned: the cancel reaches
+        the HTTP request, which closes its connection, so llama-server sees the client gone and its single slot is freed."""
+        if self.sched is None or not self.sched.cfg.deterministic_fixes:
+            return await aw
+        return await asyncio.wait_for(aw, max(1.0, ctx.budget.time_left()))
+
     def _vision_enabled(self) -> bool:
         """A node is enabled when the router is on and at least one vision/yolo backend is registered."""
         return bool(self.sched and self.sched.cfg.router and self.sched.router.avail.backends)
@@ -249,7 +256,11 @@ class ChatService:
         msgs = [*prompt.messages[:prompt.user_index], {"role": "user", "content": chat_message(reg, clean_user_text(text, 200))}]
         t0 = time.monotonic()
         try:
-            res = await ctx.await_cancellable(self.planner.llm.complete(msgs, None, max_tokens=cfg.chat_max_tokens))
+            res = await self._bounded(ctx, ctx.await_cancellable(self.planner.llm.complete(msgs, None, max_tokens=cfg.chat_max_tokens)))
+        except asyncio.TimeoutError:
+            if trace is not None:
+                trace.fallbacks.append("request_deadline")
+            return fallback
         except (LlmBusy, LlmError) as e:
             log.warning("chat reply failed: %s", e)
             return fallback
@@ -316,7 +327,11 @@ class ChatService:
                 parts.append((await llm.complete(msgs, None, max_tokens=cfg.read_reply_max_tokens)).content)
 
         try:
-            await ctx.await_cancellable(run())
+            await self._bounded(ctx, ctx.await_cancellable(run()))
+        except asyncio.TimeoutError:
+            if trace is not None:
+                trace.fallbacks.append("request_deadline")
+            return None
         except (LlmBusy, LlmError) as e:
             log.warning("natural read reply failed: %s", e)
             return None
@@ -557,11 +572,7 @@ class ChatService:
                     return
                 llm_t0 = time.monotonic()
                 try:
-                    if fixes:
-                        plan: Plan = await asyncio.wait_for(self._plan_with_keepalive(ctx, prompt.messages, ctx.scope),
-                                                            max(1.0, ctx.budget.time_left()))
-                    else:
-                        plan = await self._plan_with_keepalive(ctx, prompt.messages, ctx.scope)
+                    plan: Plan = await self._bounded(ctx, self._plan_with_keepalive(ctx, prompt.messages, ctx.scope))
                 except asyncio.TimeoutError:
                     if trace:
                         trace.fallbacks.append("request_deadline")
