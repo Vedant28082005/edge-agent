@@ -2,7 +2,7 @@
 .SYNOPSIS
   Smoke test of the vision-node on the vlmpi (yes/no, short, JSON with timings) using a real image.
 .PARAMETER Image
-  One or more jpg/png/webp files on this PC.
+  jpg/png/webp files on this PC for the upload calls. Optional when -Source is given (then only the snapshot calls run).
 .PARAMETER Via
   brain (default): the test runs ON pi-brain with sudo (you type the brain sudo password), so the API secret never leaves the
   brain and the path brain -> vlmpi:8300 is exactly the one the agent will use. Needs python3 there (stock Debian has it).
@@ -11,7 +11,7 @@
   The secret is never printed, passed on a command line or stored by this script. Temporary files on the brain are removed.
 #>
 param(
-    [Parameter(Mandatory)][string[]]$Image,
+    [string[]]$Image = @(),
     [ValidateSet('brain', 'local')][string]$Via = 'brain',
     [string]$SecretFile,
     [string]$Brain = 'homebench@100.82.120.100',
@@ -22,6 +22,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $here = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
 $script = Join-Path $here 'vision-node-smoke.py'
+if (-not $Image -and -not $Source) { throw 'give -Image, -Source or both' }
 foreach ($i in $Image) { if (-not (Test-Path $i)) { throw "image not found: $i" } }
 if ($Url -notmatch '^http://[0-9A-Za-z.\-:]+$') { throw 'bad -Url' }
 if ($Source -and $Source -notmatch '^[A-Za-z0-9_-]{1,32}$') { throw 'bad -Source' }

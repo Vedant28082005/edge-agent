@@ -58,11 +58,13 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--url", default="http://100.122.169.70:8300")
     ap.add_argument("--secret-file", required=True)
-    ap.add_argument("--image", required=True, action="append", help="jpg/png/webp (max 5 MiB); repeatable")
+    ap.add_argument("--image", action="append", default=[], help="jpg/png/webp (max 5 MiB); repeatable. Optional with --source")
     ap.add_argument("--question", default="Is there a person in the image?")
     ap.add_argument("--source", help="also test POST /v1/vlm/snapshot against this node-owned frame source (vision-node >= 1.1.0)")
     ap.add_argument("--timeout", type=float, default=60.0)
     a = ap.parse_args()
+    if not a.image and not a.source:
+        ap.error("give --image, --source or both")
     with open(a.secret_file, encoding="utf-8") as f:
         secret = f.read().strip()
     if not secret:
