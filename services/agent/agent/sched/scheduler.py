@@ -66,6 +66,7 @@ class Scheduler:
         self.prefix = PrefixTracker()
         self.by_route: dict[str, dict] = {}
         self.guarded: set[str] = set()      # (S15 A3) req_ids of turns that follow an unanswered clarification: the model may not write
+        self._sync_executor()
         self.model_name = None             # async () -> str | None: the LLM's name (config, else llama-server /props); set by Agent
 
     # ------------------------------------------------------------------------------------------ flags
@@ -74,6 +75,11 @@ class Scheduler:
             if k not in SchedConfig.ABLATION + SchedConfig.S15_FLAGS or not isinstance(v, bool):
                 raise ValueError(f"not an ablation flag: {k}")
             setattr(self.cfg, k, v)
+        self._sync_executor()
+
+    def _sync_executor(self) -> None:
+        if self.executor is not None and hasattr(self.executor, "read_after_write"):
+            self.executor.read_after_write = bool(self.cfg.deterministic_fixes)      # (S15 v23) reads wait for a pending write
 
     def schema(self, scope: Scope = UNRESTRICTED) -> ConstraintSchema:
         """Decoding schema for this scope: the full registry for an unrestricted caller, otherwise only its own endpoints,
@@ -112,6 +118,9 @@ class Scheduler:
     async def _fast(self, ctx: ReqCtx, text: str, trace: TurnTrace) -> Routed | None:
         reg = self.views.get(ctx.scope).registry          # scoped: the resolver cannot even name an out-of-scope device or scene
         allow = self.cfg.allows_fast                       # route_mode / fast_intents: an intent not allowed goes to the LLM
+        if getattr(ctx, "it_resolved", False):             # (S15 v23) "it" was resolved from the last turn: "make it brighter" is deterministic
+            base = allow
+            allow = lambda intent: intent == "relative" or base(intent)       # noqa: E731
         if is_list_intent(text):
             return await self._list(ctx, trace, reg) if allow("list") else None
         status = self.resolver.resolve_status(text, reg)
@@ -220,6 +229,8 @@ class Scheduler:
             res = self.resolver.resolve(str(pending.get("text") or ""), sub, ctx.role, ())
             if res.status == DENIED:
                 return Routed(text=GUEST_DENIED_TEXT)
+            if res.status == PLAN and not res.calls and res.say:
+                return Routed(text=res.say)                      # e.g. the value is out of range for the chosen device
             if res.status != PLAN or not res.calls:
                 return None
             calls += res.calls

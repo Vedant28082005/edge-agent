@@ -88,6 +88,10 @@ class Resolution:
         return self.status == PLAN
 
 
+def fmt_num(v: object) -> str:
+    return str(int(v)) if isinstance(v, (int, float)) and float(v).is_integer() else str(v)
+
+
 def _fall(reason: str, intent: str = "", candidates: list | None = None, conf: float = 0.0) -> Resolution:
     return Resolution(FALLTHROUGH, reason=reason, intent=intent, candidates=candidates or [], confidence=conf)
 
@@ -125,6 +129,10 @@ class FastPathResolver:
             cp = self._compound_power_value(s, reg, role)
             if cp is not None:
                 return cp
+            if self.cfg.deterministic_fixes:
+                mt = self._compound_targets(s, reg, role)          # (S15 v23) "turn on the fan and the toaster"
+                if mt is not None:
+                    return mt
             return _fall("compound")
         if not reg.devices and not scenes:
             return _fall("empty_registry")
@@ -141,6 +149,13 @@ class FastPathResolver:
             return _fall(cmd)
         if cmd.kind == "relative":
             return self._relative_plan(cmd, reg, role)
+        if self.cfg.deterministic_fixes and cmd.kind == "value":
+            num, pct = cmd.value
+            if re.search(r"(?<![\w.])-\s*\d", text):             # normalise() drops the sign: "-5%" must not become 5%
+                num = -num
+            if pct and not 0 <= num <= 100:                     # (S15 v23) "150%" is not a level: ask, never act, never another device
+                return Resolution(PLAN, [], "That's outside 0 to 100%. Tell me a percentage between 0 and 100. Nothing was changed.",
+                                  1.0, "value_out_of_range", "value")
         return self._device_plan(cmd, reg, role, text)
 
     # ------------------------------------------------------------------------------------------ status questions (S8j)
@@ -606,6 +621,10 @@ class FastPathResolver:
                     res.ambiguous = [d.endpoint_id for d in tied]
                 return res
             if not capable(winners[0]):
+                if self.cfg.deterministic_fixes and cmd.kind == "value":
+                    bad = self._range_text(cmd, winners[0])
+                    if bad:
+                        return Resolution(PLAN, [], bad, conf, "value_out_of_range", "value", cands)
                 return _fall("capability_missing", intent, cands, conf)
             members = winners
         if role == "guest":
@@ -613,6 +632,10 @@ class FastPathResolver:
         calls = []
         value_cap: str | None = None
         for d in members:
+            if self.cfg.deterministic_fixes and cmd.kind == "value":
+                bad = self._range_text(cmd, d)
+                if bad:                                              # (S15 v23) the device's own range excludes it: ask, never act
+                    return Resolution(PLAN, [], bad, conf, "value_out_of_range", "value", cands)
             cap, val = capable(d)
             value_cap = cap if cmd.kind == "value" else value_cap
             args = {"endpoint_id": d.endpoint_id, "capability": cap, "value": val}
@@ -628,6 +651,61 @@ class FastPathResolver:
         res = Resolution(PLAN, calls, self._say(cmd, members, turned_on, value_cap), conf, "device_match", intent, cands)
         res.skipped = skipped
         return res
+
+    def _range_text(self, cmd: _Cmd, d: Device) -> str:
+        """"" unless `cmd` is a numeric value the named device's own range excludes; then the question that replaces the action."""
+        num, _ = cmd.value
+        cap = cmd.cap or self._auto_cap(d)
+        c = d.cap(cap) if cap else None
+        if c is None or c.kind != "actuator" or c.type not in ("int", "float") or c.min is None or c.max is None:
+            return ""
+        if c.min <= num <= c.max:
+            return ""
+        label = cap.replace("_", " ")
+        return (f"{d.name} {label} goes from {fmt_num(c.min)} to {fmt_num(c.max)}, so {fmt_num(num)} is out of range. "
+                f"Nothing was changed. Which value do you want?")
+
+    # ------------------------------------------------------------------------------------------ "X and the Y" (S15 v23)
+    def _compound_targets(self, s: str, reg: DeviceRegistry, role: str) -> Resolution | None:
+        """"turn on the fan and the toaster": one verb, several targets. Each target is resolved on its own through the normal device
+        path; the ones found are done, the ones NOT found are named back ("I don't see a toaster") and never mapped to another
+        device. None (the LLM decides) when a later clause carries its own verb, a target is ambiguous or unsafe to guess, or
+        nothing at all was found."""
+        parts = [p.strip() for p in re.split(r"\band\b|,", s) if p.strip()]
+        if len(parts) < 2 or len(parts) > 4:
+            return None
+        first = self._parse(parts[0], parts[0].split(), reg)
+        if isinstance(first, str) or first.kind not in ("power", "lock", "cover"):
+            return None
+        calls, found, missing, shown = [], [], [], []
+        targets = [(first.rest, parts[0])]
+        for p in parts[1:]:
+            if not isinstance(self._parse(p, p.split(), reg), str):      # it has a verb of its own: not this shape
+                return None
+            targets.append((self._clean(p.split()), p))
+        for rest, raw in targets:
+            if not rest:
+                return None
+            sub = _Cmd(first.kind, value=first.value, cap=first.cap, conf=first.conf, rest=rest)
+            res = self._device_plan(sub, reg, role, raw)
+            if res.status == DENIED:
+                return res
+            if res.status == PLAN and res.calls:
+                calls += res.calls
+                found += [d for d in res.candidates[:1]]
+                shown.append(res.say.rstrip("."))
+            elif res.status == FALLTHROUGH and res.reason in ("no_match", "low_confidence") and not res.ambiguous:
+                words = [t for t in rest if re.fullmatch(r"[a-z0-9]{1,20}", t)]
+                if len(words) != len(rest) or len(words) > 3:
+                    return None
+                missing.append(" ".join(words))
+            else:
+                return None
+        if not calls or not missing:
+            return None
+        art = [("an " if m[:1] in "aeiou" else "a ") + m for m in missing]
+        say = " and ".join(shown) + f". I don't see {join_names(art)}."
+        return Resolution(PLAN, calls, say, 1.0, "compound_targets", first.kind, found)
 
     def _tied(self, scored: list, top: float, objs: bool = False) -> list:
         """The devices within the fast-path margin of the best score (what a singular reference could mean), best first."""

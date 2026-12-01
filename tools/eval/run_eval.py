@@ -71,7 +71,7 @@ class Gateway:
 
     def chat(self, session: str, text: str, timeout: float = 240.0) -> ek.Outcome:
         out, calls, declines = ek.Outcome(), {}, []
-        t0 = time.monotonic()
+        t0 = time.perf_counter()
         try:
             with self.http.stream("POST", f"{self.base}/chat", json={"session_id": session, "text": text}, headers=self._h(),
                                   timeout=httpx.Timeout(timeout, connect=10)) as r:
@@ -106,7 +106,7 @@ class Gateway:
                         break
                     elif ev == "final":
                         out.reply, out.route, out.server_ms = str(d.get("text") or ""), str(d.get("route") or ""), int(d.get("latency_ms") or 0)
-                        out.wall_ms = int((time.monotonic() - t0) * 1000)
+                        out.wall_ms = int((time.perf_counter() - t0) * 1000)
                         break
         except httpx.HTTPError as e:
             out.error = type(e).__name__
@@ -114,7 +114,7 @@ class Gateway:
             if rid:
                 self.decline(rid)
         if not out.wall_ms:
-            out.wall_ms = int((time.monotonic() - t0) * 1000)
+            out.wall_ms = int((time.perf_counter() - t0) * 1000)
         return out
 
 
