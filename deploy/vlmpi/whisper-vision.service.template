@@ -1,0 +1,26 @@
+# systemd USER unit TEMPLATE, based on deploy/systemd/vision-whisper-server.service. install.sh renders __WHISPER_BIN__ and
+# __WHISPER_LIB_DIR__ from whisper.env (systemd needs a literal absolute path as the first word of ExecStart). Loopback only.
+# No --convert: vision-node sends 16 kHz mono WAV, so whisper-server never needs ffmpeg or a temp file.
+# MemoryMax is [est] (tiny.en q5_1 is about 31 MB on disk) and applies only if the user manager delegates the memory controller.
+[Unit]
+Description=whisper.cpp server (tiny.en) for vision-node
+After=network.target
+
+[Service]
+Type=simple
+EnvironmentFile=%h/edge-vision/config/whisper.env
+# the build's shared libraries sit next to the binary
+Environment=LD_LIBRARY_PATH=__WHISPER_LIB_DIR__
+ExecStartPre=/usr/bin/test -r ${WHISPER_MODEL}
+ExecStart=__WHISPER_BIN__ --model ${WHISPER_MODEL} --host 127.0.0.1 --port ${WHISPER_PORT} --threads ${WHISPER_THREADS} --language en
+# stdout AND stderr are discarded: whisper.cpp prints transcripts and file names to them
+StandardOutput=null
+StandardError=null
+Restart=on-failure
+RestartSec=5
+MemoryMax=400M
+Nice=5
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

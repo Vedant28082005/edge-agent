@@ -71,23 +71,36 @@ if [ ! -s "$BASE/secrets/verifiers/presence.sha256" ]; then
 fi
 chmod 600 "$BASE/secrets/presence.secret" "$BASE/secrets/verifiers/presence.sha256"
 
+if [ ! -f "$BASE/config/whisper.env" ]; then
+  render "$HERE/whisper.env.template" > "$BASE/config/whisper.env"
+fi
+command -v ffmpeg >/dev/null 2>&1 || echo "note: ffmpeg is not installed: speech accepts 16 kHz mono WAV only (webm/m4a/aac need it)"
+
 if [ ! -f "$BASE/config/llama.env" ]; then
   render "$HERE/llama.env.template" > "$BASE/config/llama.env"
 fi
 
 # units (code, not configuration: refreshed on every run); nothing is enabled or started.
 # systemd does not expand ${VAR} in the first word of ExecStart, so the llama-server path is rendered in from llama.env.
-VLM_BIN="$(sed -n -e 's/^VLM_BIN=//p' "$BASE/config/llama.env" | tail -n 1 | sed -e 's/^"\(.*\)"$/\1/')"
-case "$VLM_BIN" in
-  /*) ;;
-  *) echo "llama.env: VLM_BIN must be an absolute path"; exit 1 ;;
-esac
-case "$VLM_BIN" in
-  *[!A-Za-z0-9_./+-]*) echo "llama.env: VLM_BIN has characters that are not allowed in a unit path"; exit 1 ;;
-esac
-[ -x "$VLM_BIN" ] || { echo "llama.env: VLM_BIN is not an executable file: $VLM_BIN"; exit 1; }
+env_binary() {  # $1 = env file, $2 = variable naming an executable; prints it or stops the install
+  local v
+  v="$(sed -n -e "s/^$2=//p" "$1" | tail -n 1 | sed -e 's/^"\(.*\)"$/\1/')"
+  case "$v" in
+    /*) ;;
+    *) echo "$(basename "$1"): $2 must be an absolute path" >&2; return 1 ;;
+  esac
+  case "$v" in
+    *[!A-Za-z0-9_./+-]*) echo "$(basename "$1"): $2 has characters that are not allowed in a unit path" >&2; return 1 ;;
+  esac
+  [ -x "$v" ] || { echo "$(basename "$1"): $2 is not an executable file: $v" >&2; return 1; }
+  printf '%s' "$v"
+}
+VLM_BIN="$(env_binary "$BASE/config/llama.env" VLM_BIN 2>&1)" || { echo "$VLM_BIN"; exit 1; }
+WHISPER_BIN="$(env_binary "$BASE/config/whisper.env" WHISPER_BIN 2>&1)" || { echo "$WHISPER_BIN"; exit 1; }
 mkdir -p "$UNITS"
 sed -e "s|__VLM_BIN__|$VLM_BIN|" "$HERE/llama-vision.service.template" > "$UNITS/llama-vision.service"
+sed -e "s|__WHISPER_BIN__|$WHISPER_BIN|" -e "s|__WHISPER_LIB_DIR__|$(dirname "$WHISPER_BIN")|" \
+  "$HERE/whisper-vision.service.template" > "$UNITS/whisper-vision.service"
 cp "$HERE/vision-node.service" "$HERE/vision-presence.service" "$UNITS/"
 systemctl --user daemon-reload || echo "note: systemctl --user is not available in this shell; run daemon-reload in a login session"
 
@@ -110,6 +123,6 @@ else
   echo "     $BASE/secrets/verifiers/agent.sha256 and chmod 600 it"
 fi
 echo "TODO once, by hand with sudo:  sudo loginctl enable-linger $(id -un)"
-echo "Then:  systemctl --user enable --now llama-vision vision-node      (nothing has been started)"
+echo "Then:  systemctl --user enable --now llama-vision whisper-vision vision-node      (nothing has been started)"
 echo "Presence node (optional): set broker_host in config/presence.json, copy creds into creds/presence/, then"
 echo "       systemctl --user enable --now vision-presence"

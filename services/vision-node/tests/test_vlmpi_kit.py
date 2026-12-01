@@ -71,6 +71,7 @@ def test_install_sh_never_starts_services_or_writes_the_verifier():
 
 
 LLAMA_ENV = "VLM_BIN=/usr/bin/env\nVLM_CTX=999\n"
+WHISPER_ENV = "WHISPER_BIN=/usr/bin/env\nWHISPER_PORT=8082\n"
 
 
 def exec_first_words(unit: Path) -> list:
@@ -125,6 +126,7 @@ def test_install_sh_rerun_keeps_secrets_and_config_and_starts_nothing(tmp_path):
     (base / "secrets" / "verifiers" / "agent.sha256").write_text("a" * 64)
     (base / "config" / "vision-node.json").write_text('{"keep": "me"}')
     (base / "config" / "llama.env").write_text(LLAMA_ENV)
+    (base / "config" / "whisper.env").write_text(WHISPER_ENV)
     script = (stage / "deploy" / "vlmpi" / "install.sh").as_posix()
     # the stubs are bash scripts: run them through bash by putting a tiny wrapper dir first on PATH
     run_env = {"HOME": str(home), "PATH": f"{stubs.as_posix()}:/usr/bin:/bin", "SystemRoot": r"C:\Windows"}
@@ -146,6 +148,10 @@ def test_install_sh_rerun_keeps_secrets_and_config_and_starts_nothing(tmp_path):
     assert (base / "secrets" / "verifiers" / "agent.sha256").read_text() == "a" * 64
     assert (base / "config" / "vision-node.json").read_text() == '{"keep": "me"}'
     assert (base / "config" / "llama.env").read_text() == LLAMA_ENV
+    assert (base / "config" / "whisper.env").read_text() == WHISPER_ENV
+    whisper_unit = (home / ".config" / "systemd" / "user" / "whisper-vision.service").read_text()
+    assert exec_first_words(home / ".config" / "systemd" / "user" / "whisper-vision.service") == ["/usr/bin/env"]
+    assert "Environment=LD_LIBRARY_PATH=/usr/bin\n" in whisper_unit and "--host 127.0.0.1" in whisper_unit
     assert (base / "secrets" / "presence.secret").read_bytes() == secret                    # not rotated by a re-run
     assert (base / "config" / "presence.json").read_text() == '{"edited": true}'
     assert (home / ".config" / "systemd" / "user" / "vision-presence.service").is_file()
@@ -202,7 +208,7 @@ def test_no_unit_or_template_uses_a_variable_as_the_executable():
         for word in exec_first_words(p):
             found += 1
             assert re.fullmatch(r"(/|%h/)[A-Za-z0-9_./+-]+|__[A-Z_]+__", word), f"{p.name}: {word}"
-    assert found == 3
+    assert found == 4
 
 
 @needs_bash
@@ -256,3 +262,43 @@ def test_rendered_presence_config_is_valid_and_its_placeholder_is_refused():
         parse(json.loads(text))                                    # REPLACE_WITH_BROKER_ADDRESS must be edited
     cfg = parse(json.loads(text.replace("REPLACE_WITH_BROKER_ADDRESS", "192.168.1.10")))
     assert (cfg.source_id, cfg.poll_s, cfg.label) == ("livingroom", 45, "presence-livingroom")
+
+
+@needs_bash
+@pytest.mark.parametrize("value", ["whisper-server", "/no/such/whisper-server", "/usr/bin/env;x"])
+def test_install_sh_refuses_a_bad_whisper_bin(tmp_path, value):
+    home = tmp_path / "home"
+    (home / "edge-vision" / "config").mkdir(parents=True)
+    (home / "edge-vision" / "config" / "llama.env").write_text(LLAMA_ENV)
+    (home / "edge-vision" / "config" / "whisper.env").write_text("WHISPER_BIN=" + value + "\n")
+    stubs = tmp_path / "stubs"
+    stubs.mkdir()
+    (stubs / "python3").write_text(PYTHON3_STUB, newline="\n")
+    (stubs / "systemctl").write_text("#!/bin/bash\nexit 0\n", newline="\n")
+    stage = tmp_path / "stage"
+    shutil.copytree(KIT, stage / "deploy" / "vlmpi")
+    pkg = stage / "services" / "vision-node" / "vision_node"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("")
+    (stage / "contracts" / "openapi").mkdir(parents=True)
+    (stage / "contracts" / "openapi" / "vision-node-internal.yaml").write_text("x: 1\n")
+    add_other_sources(stage)
+    env = {"HOME": str(home), "PATH": f"{stubs.as_posix()}:/usr/bin:/bin", "SystemRoot": r"C:\Windows"}
+    r = subprocess.run([bash(), (stage / "deploy" / "vlmpi" / "install.sh").as_posix(), "100.64.0.9"],
+                       capture_output=True, text=True, env=env, timeout=90)
+    assert r.returncode != 0 and "WHISPER_BIN" in r.stdout, (value, r.stdout, r.stderr)
+    assert not (home / ".config" / "systemd" / "user" / "whisper-vision.service").exists()
+
+
+def test_the_node_config_template_points_at_the_whisper_unit_on_loopback():
+    import json
+    import sys
+    sys.path.insert(0, str(ROOT / "services" / "vision-node"))
+    from vision_node.real import WhisperStt
+    cfg = json.loads((KIT / "vision-node.json.template").read_text().replace("__HOME__", "/h").replace("__BIND__", "100.64.0.9"))
+    env = dict(ln.split("=", 1) for ln in (KIT / "whisper.env.template").read_text().splitlines() if "=" in ln and not ln.startswith("#"))
+    assert cfg["whisper"]["enabled"] is True and cfg["whisper"]["url"] == f"http://127.0.0.1:{env['WHISPER_PORT']}"
+    assert env["WHISPER_PORT"] != "8081" and env["WHISPER_MODEL"].endswith("ggml-tiny.en-q5_1.bin")
+    WhisperStt(cfg["whisper"]["url"])                                   # loopback is the only thing the node accepts
+    unit = (KIT / "whisper-vision.service.template").read_text()
+    assert "StandardOutput=null" in unit and "StandardError=null" in unit and "MemoryMax=" in unit

@@ -3,7 +3,7 @@
 [Unit]
 Description=vision-node (agent-facing perception API, port 8300)
 Requires=llama-vision.service
-After=llama-vision.service
+After=llama-vision.service whisper-vision.service
 
 [Service]
 Type=simple

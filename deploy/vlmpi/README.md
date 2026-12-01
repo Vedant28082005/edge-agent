@@ -1,10 +1,12 @@
 # vision-node on the vlmpi, native (no Docker, VLM only)
 
-Runs the existing `services/vision-node` (contract `vision-node-internal.yaml` 1.0.0, unchanged) as a venv + two systemd **user**
+Runs the existing `services/vision-node` (contract `vision-node-internal.yaml` 1.0.0, unchanged) as a venv + systemd **user**
 units on the vlmpi (Pi 5, 4 GB, Debian 13, Python 3.13): `llama-vision` (llama-server, Qwen3-VL-2B Q4_K_M + mmproj Q8_0,
 `-c 1024 -np 1 -t 4`, 127.0.0.1:8081) and `vision-node` (listens on the Tailscale address 100.122.169.70, port 8300,
-`X-Service-Secret`). Whisper is switched off (`"whisper": {"enabled": false}`): `/v1/stt` answers 503
-`vision_unavailable` and `/health` reports only the VLM. Images are downscaled to 224 px (`limits.vlm_max_side`) before
+`X-Service-Secret`). Speech runs on whisper.cpp (`ggml-tiny.en-q5_1`) as a third user unit, `whisper-vision` (127.0.0.1:8082, rendered by
+`install.sh` from `~/edge-vision/config/whisper.env`, output discarded because whisper.cpp prints transcripts). The node runs one
+heavy job at a time, speech first, so whisper and the VLM never compete for the Pi. `/health` lists both models and is `ok` only
+when both are up. ffmpeg is needed for webm/m4a/aac; 16 kHz mono WAV passes without it. Images are downscaled to 224 px (`limits.vlm_max_side`) before
 llama-server. `MemoryMax` values are `[est]`. Logs: llama-server runs with `--log-disable` and stdout discarded; vision-node logs
 WARNING and above only (journald on the SD card stays tiny).
 
@@ -178,3 +180,9 @@ replacing `ep_aaaaaaaa` (presence) and `ep_bbbbbbbb` (lamp) with your endpoint i
 
 Stop: `systemctl --user disable --now vision-presence`. The deploy also needs the S16 gateway and agent changes on pi-brain
 (offline sensor = unknown in conditions and chat).
+
+Speech smoke test (uses the sample clip on the vlmpi):
+
+```powershell
+toolsision-node-smoke.ps1 -Transcribe
+```
