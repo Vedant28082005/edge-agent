@@ -51,7 +51,7 @@ class MockNode:
     def __init__(self, secret: str, replies: dict | None = None) -> None:
         self.secret, self.replies, self.calls = secret, dict(replies or {}), []
         self.health_calls = 0
-        paths = ["/v1/vlm/yesno", "/v1/vlm/short", "/v1/vlm/json", "/v1/detect", "/v1/detect/snapshot"]
+        paths = ["/v1/vlm/yesno", "/v1/vlm/short", "/v1/vlm/json", "/v1/vlm/snapshot", "/v1/detect", "/v1/detect/snapshot"]
         routes = [Route(p, self._handle, methods=["POST"]) for p in paths]
         routes.append(Route("/health", self._health, methods=["GET"]))
         self.server = LocalServer(Starlette(routes=routes))

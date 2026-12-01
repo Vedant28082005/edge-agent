@@ -74,8 +74,8 @@ class BackendAnswer:
 
 class PerceptionBackend(Protocol):
     """Implemented by the vision-node / yolo-node clients (`sched/nodes.py`). `source` is one of the vision sources above.
-    `images` holds `NodeImage`s (the caller's uploads) or, for `yolo_jetson` only, one `SnapshotRef` the scheduler obtained
-    from the backend's role- and room-checked `snapshot_source`."""
+    `images` holds `NodeImage`s (the caller's uploads) or, for the sources in the backend's `SNAPSHOT_SOURCES`, one
+    `SnapshotRef` the scheduler obtained from that backend's role- and room-checked `snapshot_source`."""
     def supports(self, source: str) -> bool: ...
     async def answer(self, source: str, question: str, images: list) -> BackendAnswer: ...
 
@@ -122,7 +122,12 @@ class Availability:
     def recovered(self, source: str) -> None:
         self._down_until.pop(source, None)
 
-    def check(self, source: str, has_image: bool, can_snapshot: bool = False) -> tuple[bool, str]:
+    def check(self, source: str, has_image: bool, can_snapshot=False) -> tuple[bool, str]:
+        """`can_snapshot`: the set of sources a role- and room-checked camera snapshot can serve for this caller (a bare True
+        means just yolo_jetson, the pre-1.1.0 meaning)."""
+        if can_snapshot is True:
+            can_snapshot = frozenset({"yolo_jetson"})
+        snap_ok = bool(can_snapshot) and source in can_snapshot
         if source == "llm":
             return True, ""
         if self.clock() < self._down_until.get(source, 0.0):
@@ -131,7 +136,7 @@ class Availability:
             return True, ""
         if not any(b.supports(source) for b in self.backends):
             return False, "no_backend"
-        if not has_image and not (can_snapshot and source == "yolo_jetson"):
+        if not has_image and not snap_ok:
             return False, "no_image_or_camera"
         node = {"yolo_jetson": "jetson-yolo", "yolo_pi": "pi-vision"}.get(source, "pi-vision")
         h = self.health.get(node)
@@ -201,7 +206,7 @@ class CostRouter:
         self.avail = availability or Availability(self.cfg)
 
     def route(self, text: str, reg: DeviceRegistry, has_image: bool = False, role: str = "member",
-              can_snapshot: bool = False) -> RouteDecision:
+              can_snapshot=False) -> RouteDecision:
         kind = classify(text)
         if kind == OTHER_Q:
             return RouteDecision(kind, "llm", ladder=["llm"], detail="not a perception question")

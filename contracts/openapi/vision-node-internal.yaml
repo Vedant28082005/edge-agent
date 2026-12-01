@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Edge Agent vision-node Internal API
-  version: 1.0.0
+  version: 1.1.0
   description: |
     SERVICE-TO-SERVICE ONLY. How the agent reaches vision-node (`pi-vision`: Qwen3-VL-2B behind llama-server, whisper.cpp,
     and a YOLOv8n fallback, all behind one priority queue). Changing this file requires bumping info.version. The matching
@@ -59,6 +59,16 @@ info:
     first response byte (queue wait included); `queue_ms` is the part spent waiting. Cost tables should use the
     caller-measured round trip and may subtract `queue_ms`. Any number labelled latency in docs built from this API is
     `[measured]` only if observed on the real node, otherwise `[est]`.
+
+    **Version 1.1.0 (additive, nothing removed or renamed): `POST /v1/vlm/snapshot`.** Asks the VLM about the current frame of a
+    frame source the NODE owns (a folder of images for demos, a camera later). The caller sends only a source NAME
+    (`source_id`, `[A-Za-z0-9_-]{1,32}`): never a path, a URL or an image, so there is nothing to traverse or fetch. The response
+    holds the analysis and never the frame; the frame is read into RAM, analysed and dropped, never stored, cached or logged
+    (snapshot answers are not cached). `mode` is `yesno` (closed answer `yes|no|unsure`) or `short` (allowlisted text). Errors add
+    404 `unknown_source` and 409 `source_offline` (no readable frame), like yolo-node. At most 1 snapshot per source per second
+    (429 `queue_full`). Like yolo-node's snapshot the node cannot know who may see which camera: the agent MUST enforce role and
+    room scope before calling. A 1.0.0 node has no such operation and answers 404 `bad_request` after authentication; clients read
+    `contract_version` from `GET /health` and must fall back (the agent does).
 servers:
   - url: http://pi-vision:8300
     description: Tailscale MagicDNS name; reachable from pi-brain only (tailnet ACL)
@@ -189,6 +199,33 @@ paths:
         '502': {$ref: '#/components/responses/Error'}
         '503': {$ref: '#/components/responses/Error'}
         '504': {$ref: '#/components/responses/Error'}
+  /v1/vlm/snapshot:
+    post:
+      tags: [vlm]
+      operationId: visionVlmSnapshot
+      x-scopes: [agent]
+      x-router-source: [vlm_yesno, vlm_short]
+      description: |
+        Added in 1.1.0. Yes/no or short answer about the current frame of a node-owned frame source (see the API description).
+        JSON body `VlmSnapshotParams`; no image crosses the wire in either direction. The agent MUST only call this for a caller
+        allowed to see that source's room.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/VlmSnapshotParams'}
+      responses:
+        '200': {description: Answer, content: {application/json: {schema: {$ref: '#/components/schemas/VlmSnapshotResult'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/QueueFull'}
+        '500': {$ref: '#/components/responses/Error'}
+        '502': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+        '504': {$ref: '#/components/responses/Error'}
   /v1/stt:
     post:
       tags: [stt]
@@ -286,7 +323,7 @@ components:
         error:
           type: string
           enum: [bad_request, unauthorized, payload_too_large, unsupported_media_type, bad_image, bad_audio, queue_full,
-                 model_error, schema_violation, vision_unavailable, timeout]
+                 model_error, schema_violation, vision_unavailable, timeout, unknown_source, source_offline]
         message: {type: string, maxLength: 120}
     ImageRef:
       type: string
@@ -459,6 +496,40 @@ components:
         queue_ms: {$ref: '#/components/schemas/Latency'}
         cached: {type: boolean}
         image_ref: {$ref: '#/components/schemas/ImageRef'}
+    SourceId:
+      type: string
+      pattern: '^[A-Za-z0-9_-]{1,32}$'
+      maxLength: 32
+      description: Name of a frame source configured on the node. Never a path or a URL.
+    VlmSnapshotParams:
+      type: object
+      additionalProperties: false
+      required: [source_id, mode, question]
+      properties:
+        source_id: {$ref: '#/components/schemas/SourceId'}
+        mode: {type: string, enum: [yesno, short]}
+        question: {$ref: '#/components/schemas/Question'}
+        max_tokens: {type: integer, minimum: 8, maximum: 128, default: 48, description: "Only used by mode short"}
+        timeout_ms: {$ref: '#/components/schemas/TimeoutMs'}
+    VlmSnapshotResult:
+      description: Exactly one of the two answer shapes. There is no field that can carry the image.
+      type: object
+      additionalProperties: false
+      required: [source_id, mode, frame_age_ms, latency_ms, queue_ms]
+      properties:
+        source_id: {$ref: '#/components/schemas/SourceId'}
+        mode: {type: string, enum: [yesno, short]}
+        answer: {type: string, enum: ['yes', 'no', unsure]}
+        text: {$ref: '#/components/schemas/SafeText'}
+        truncated: {type: boolean}
+        frame_age_ms: {type: number, minimum: 0, maximum: 60000, description: "Age of the frame when analysis started (0 for a folder replay)"}
+        latency_ms: {$ref: '#/components/schemas/Latency'}
+        queue_ms: {$ref: '#/components/schemas/Latency'}
+      allOf:
+        - if: {properties: {mode: {const: yesno}}, required: [mode]}
+          then: {required: [answer], not: {anyOf: [{required: [text]}, {required: [truncated]}]}}
+        - if: {properties: {mode: {const: short}}, required: [mode]}
+          then: {required: [text, truncated], not: {required: [answer]}}
     SttParams:
       type: object
       additionalProperties: false

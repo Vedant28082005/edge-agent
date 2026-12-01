@@ -100,6 +100,10 @@ services:
       # its own secret for device-hub (five runtime tools), and the verifier for the gateway's agent-api secret:
       - ${SECRETS_DIR:-/etc/edge-agent/secrets}/agent.secret:/etc/edge-agent/secrets/agent.secret:ro
       - ${SECRETS_DIR:-/etc/edge-agent/secrets}/agent-verifiers:/etc/edge-agent/secrets/agent-verifiers:ro
+      # the agent's secret for vision-node on the vlmpi (one secret per calling service; no other service mounts it). CREATE THE
+      # FILE FIRST (deploy/vlmpi/README.md step 2): Docker turns a missing bind-mount source into a root-owned DIRECTORY, which
+      # then blocks creating the secret. With no usable file the agent just leaves the vision node disabled.
+      - ${SECRETS_DIR:-/etc/edge-agent/secrets}/vision-node-api.secret:/etc/edge-agent/secrets/vision-node-api.secret:ro
 
 networks:
   edge:

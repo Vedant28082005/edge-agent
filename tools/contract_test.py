@@ -518,6 +518,7 @@ for _folder, _comp, _api in [
     ("vision-short-params", "VlmShortParams", _vis), ("vision-short-result", "VlmShortResult", _vis),
     ("vision-json-params", "VlmJsonParams", _vis), ("vision-json-result", "VlmJsonResult", _vis),
     ("vision-stt-result", "SttResult", _vis), ("vision-health", "Health", _vis),
+    ("vision-snapshot-params", "VlmSnapshotParams", _vis), ("vision-snapshot-result", "VlmSnapshotResult", _vis),
     ("detect-params", "DetectParams", _vis), ("detect-params", "DetectParams", _yol),
     ("detect-result", "DetectResult", _vis), ("detect-result", "DetectResult", _yol),
     ("yolo-snapshot-params", "SnapshotParams", _yol), ("yolo-snapshot-result", "SnapshotResult", _yol),
