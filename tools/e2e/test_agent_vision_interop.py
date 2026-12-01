@@ -171,7 +171,7 @@ def test_snapshot_roundtrip_against_the_real_node(node):
         finally:
             await c.aclose()
     health, ref, yn, sh, busy, version = asyncio.run(go())
-    assert health[0] and version == (1, 1, 0) and ref == SnapshotRef("livingroom")
+    assert health[0] and version == (1, 2, 0) and ref == SnapshotRef("livingroom")
     assert yn.ok and yn.text in ("Yes.", "No.", "I'm not sure.")
     assert sh.ok and sh.text.startswith("The camera view (unverified description): ")
     assert not busy.ok and busy.busy and busy.reason == "queue_full"          # neutral: rate limit is not a node failure

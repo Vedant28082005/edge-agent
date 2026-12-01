@@ -1,6 +1,7 @@
 # Design: agentic use of the vlmpi vision node (proposal, no agent code yet)
 
 Status: items 2 and 3 of section 3 (snapshot operation, agent routing) are **implemented on branch s16-vision-node, not deployed**;
+item 4 (presence node, `services/presence-node`) is implemented too, not deployed;
 the rest is still a proposal. Nothing else is implemented except what is marked "exists today". Latencies are labelled
 `[measured]` (observed on the real vlmpi) or `[est]`.
 

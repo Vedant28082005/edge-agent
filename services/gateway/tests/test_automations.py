@@ -571,3 +571,94 @@ def test_hub_event_stream_feeds_the_engine(gw):
             await asyncio.gather(*gw.ctx.tasks, return_exceptions=True)
     asyncio.run(go())
     assert outcomes(gw, rid) == ["fired"] and gw.m.hub.devices[KITCHEN]["state"]["power"] is True
+
+
+# ================================================================== a sensor on an offline endpoint is unknown (invariant 10)
+PRESENCE, PNODE = "ep_00000009", "esp32-0123456789ab"
+
+
+def add_presence(gw, motion=False, online=True):
+    from gateway.mock import _ep
+    ep = _ep(9, "sensor", "Living room presence", "Bedroom",
+             [{"id": "motion", "kind": "sensor", "type": "bool"}], {"motion": motion}, online=online)
+    ep["node_id"] = PNODE
+    gw.m.hub.devices[PRESENCE] = ep
+    return ep
+
+
+def cond(value):
+    return {"all": [{"type": "device_state", "endpoint_id": PRESENCE, "capability": "motion", "op": "eq", "value": value}]}
+
+
+def test_presence_change_runs_a_rule_like_any_sensor(gw):
+    add_presence(gw)
+    rid = mk(gw, trigger={"type": "device_state_change", "endpoint_id": PRESENCE, "capability": "motion", "to": True},
+             action={"type": "set_state", "endpoint_id": KITCHEN, "capability": "power", "value": True})["rule_id"]
+    sync(gw)
+    state(gw, PRESENCE, motion=True)
+    assert outcomes(gw, rid) == ["fired"] and len(hub_sets(gw)) == 1
+    event(gw, "node_status", {"node_id": PNODE, "online": False})         # going offline fires nothing
+    state(gw, PRESENCE, motion=True)                                      # same value after the gap: no new change
+    assert outcomes(gw, rid) == ["fired"]
+
+
+@pytest.mark.parametrize("value", [False, True])
+def test_a_condition_on_an_offline_sensor_is_never_met(gw, value):
+    ep = add_presence(gw, motion=value)
+    rid = mk(gw, condition=cond(value))["rule_id"]
+    sync(gw)
+    ep["online"] = False
+    state(gw, LIGHT, power=True)
+    assert outcomes(gw, rid) == ["skipped_condition"] and hub_sets(gw) == []        # "empty" is not assumed
+    ep["online"] = True
+    state(gw, LIGHT, power=False)
+    state(gw, LIGHT, power=True)
+    assert outcomes(gw, rid) == ["skipped_condition", "fired"]
+
+
+def test_duration_in_state_does_not_count_offline_time(gw):
+    ep = add_presence(gw, motion=True)
+    rid = mk(gw, trigger={"type": "duration_in_state", "endpoint_id": PRESENCE, "capability": "motion", "value": False, "for_s": 60},
+             action={"type": "notify", "level": "info", "text": "Living room has been empty"})["rule_id"]
+    sync(gw)
+    state(gw, PRESENCE, motion=False)
+    gw.clock.advance(30)
+    ep["online"] = False
+    event(gw, "node_status", {"node_id": PNODE, "online": False})
+    gw.clock.advance(600)
+    tick(gw)
+    assert runs(gw, rid) == []                                           # never "empty for 10 minutes" while unknown
+    sync(gw)                                                             # a gateway resync while offline does not start it
+    gw.clock.advance(600)
+    tick(gw)
+    assert runs(gw, rid) == []
+    ep["online"] = True
+    event(gw, "node_status", {"node_id": PNODE, "online": True})
+    state(gw, PRESENCE, motion=False)                                    # same value as before the gap: timer restarts
+    gw.clock.advance(59)
+    tick(gw)
+    assert runs(gw, rid) == []
+    gw.clock.advance(2)
+    tick(gw)
+    assert outcomes(gw, rid) == ["fired"]
+
+
+def test_an_offline_actuator_state_is_still_readable_in_conditions(gw):
+    rid = mk(gw, condition={"all": [{"type": "device_state", "endpoint_id": FAN, "capability": "power", "op": "eq", "value": False}]})["rule_id"]
+    sync(gw)
+    gw.m.hub.devices[FAN]["online"] = False
+    state(gw, LIGHT, power=True)
+    assert outcomes(gw, rid) == ["fired"]                                 # unchanged behaviour for actuators
+
+
+def test_the_documented_presence_example_is_valid_and_works(gw):
+    add_presence(gw)
+    rule = json.loads((CONTRACTS.parent / "docs" / "examples" / "automation-presence-lamp.json").read_text(encoding="utf-8"))
+    validate({"$ref": "#/components/schemas/AutomationRuleInput"}, rule)
+    rule["trigger"]["endpoint_id"], rule["action"]["endpoint_id"] = PRESENCE, KITCHEN
+    r = gw.pub.post("/automations", json=rule, headers=gw.h("admin"))
+    assert r.status_code == 201, r.text
+    rid = r.json()["rule_id"]
+    sync(gw)
+    state(gw, PRESENCE, motion=True)                      # empty -> someone: the lamp goes on
+    assert outcomes(gw, rid) == ["fired"] and len(hub_sets(gw)) == 1

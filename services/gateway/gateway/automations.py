@@ -49,6 +49,17 @@ def _plain(s: str, n: int) -> str:
     return " ".join("".join(c if c.isprintable() else " " for c in str(s or "")).split())[:n]
 
 
+
+def sensor_caps(ep: dict) -> frozenset:
+    return frozenset(c.get("id") for c in ep.get("capabilities") or [] if isinstance(c, dict) and c.get("kind") == "sensor")
+
+
+def unknown_reading(ep: dict, capability: str) -> bool:
+    """A sensor on an offline endpoint has no current value: the last one the hub holds must not be read as the present
+    (automations.md invariant 10). Actuator states and online sensors are unaffected."""
+    return ep.get("online") is False and capability in sensor_caps(ep)
+
+
 class AutoError(Exception):
     def __init__(self, status: int, code: str, message: str = "") -> None:
         self.status, self.code, self.message = status, code, message
@@ -315,6 +326,7 @@ class Automations:
         self.tasks: set[asyncio.Task] = set()
         self.state: dict[str, dict] = {}                           # endpoint -> {capability: value}
         self.since: dict[tuple[str, str], tuple[object, float]] = {}
+        self.sensors: dict = {}                  # endpoint_id -> its sensor capability ids (from the registry)
         self.node_of: dict[str, str] = {}
         self.offline: dict[str, float] = {}                        # endpoint -> offline since
         self._fired_ep: dict[str, object] = {}                     # rule -> episode key already fired (duration/offline/time)
@@ -640,10 +652,14 @@ class Automations:
             return
         now = self.clock()
         self.node_of = {e: ep["node_id"] for e, ep in reg.items() if isinstance(ep.get("node_id"), str)}
+        self.sensors = {e: sensor_caps(ep) for e, ep in reg.items()}
         for eid, ep in reg.items():
             st = ep.get("state") if isinstance(ep.get("state"), dict) else {}
             self.state[eid] = dict(st)
             for cap, v in st.items():
+                if ep.get("online") is False and cap in self.sensors[eid]:
+                    self.since.pop((eid, cap), None)
+                    continue
                 cur = self.since.get((eid, cap))
                 if cur is None or not same(cur[0], v):
                     self.since[(eid, cap)] = (v, now)
@@ -711,6 +727,7 @@ class Automations:
             old = cur.get(cap, _MISSING)
             cur[cap] = v
             if old is not _MISSING and same(old, v):
+                self.since.setdefault((eid, cap), (v, now))          # only missing after an offline period
                 continue
             self.since[(eid, cap)] = (v, now)
             for r in self._active():
@@ -732,6 +749,8 @@ class Automations:
                     self.offline.pop(eid, None)
                 else:
                     self.offline.setdefault(eid, now)
+                    for cap in self.sensors.get(eid, ()):                # invariant 10: offline time never counts
+                        self.since.pop((eid, cap), None)
         if not online:
             for rid in self._offline_due():
                 self._spawn(self.fire(rid))
@@ -822,7 +841,8 @@ class Automations:
         lt = self.local()
         for c in (body.get("condition") or {}).get("all", []):
             ok = window_ok(c, lt) if c["type"] == "time_window" else \
-                ((reg[c["endpoint_id"]].get("state") or {}).get(c["capability"], _MISSING) is not _MISSING and
+                (not unknown_reading(reg[c["endpoint_id"]], c["capability"]) and
+                 (reg[c["endpoint_id"]].get("state") or {}).get(c["capability"], _MISSING) is not _MISSING and
                  compare(c["op"], reg[c["endpoint_id"]]["state"][c["capability"]], c["value"]))
             if not ok:
                 self._run(rule_id, "skipped_condition")

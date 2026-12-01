@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+from pathlib import Path
 import sys
 
 from .config import load_config
@@ -45,6 +46,14 @@ def main(argv: list[str] | None = None) -> int:
         log.warning("INSECURE: caller authentication is disabled (--insecure-no-auth, mock only)")
     else:
         auth = CallerAuth(cfg.verifier_file)        # refuses to start without a verifier
+    snapshot_auth = None
+    if auth is not None and cfg.snapshot_verifier_file:
+        if Path(cfg.snapshot_verifier_file).is_file():
+            snapshot_auth = CallerAuth(cfg.snapshot_verifier_file)        # a bad file refuses to start
+            if snapshot_auth.same_secret_as(auth):
+                raise SystemExit("vision-node: the snapshot caller must not share the agent's secret")
+        else:
+            log.warning("snapshot_verifier_file is configured but missing: the presence caller is disabled")
 
     contract = Contract(cfg.contracts_dir)
     if args.mock:
@@ -55,7 +64,8 @@ def main(argv: list[str] | None = None) -> int:
             be.stt = DisabledBackend(cfg.whisper_model_name)
         if not cfg.yolo_enabled:
             be.detect = DisabledBackend(cfg.yolo_model_name)
-        app = create_app(cfg, be, contract=contract, auth=auth, sysinfo=MockSysInfo(), mock=True)
+        app = create_app(cfg, be, contract=contract, auth=auth, sysinfo=MockSysInfo(), mock=True,
+                         snapshot_auth=snapshot_auth)
         log.info("MOCK mode: deterministic fake models")
     else:
         from .backends import Backends, DisabledBackend
@@ -65,7 +75,7 @@ def main(argv: list[str] | None = None) -> int:
                       else DisabledBackend(cfg.whisper_model_name),
                       OnnxYolo(cfg.yolo_model_path, cfg.yolo_model_name) if cfg.yolo_enabled
                       else DisabledBackend(cfg.yolo_model_name))
-        app = create_app(cfg, be, contract=contract, auth=auth)
+        app = create_app(cfg, be, contract=contract, auth=auth, snapshot_auth=snapshot_auth)
 
     import uvicorn
     log.info("vision-node (contract %s) listening on http://%s:%d", contract.version, cfg.host, cfg.port)

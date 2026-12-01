@@ -1,6 +1,6 @@
 # vision-node (pi-vision, port 8300)
 
-Implements `contracts/openapi/vision-node-internal.yaml` (v1.1.0) **exactly**: `GET /health` (open) and, behind
+Implements `contracts/openapi/vision-node-internal.yaml` (v1.2.0) **exactly**: `GET /health` (open) and, behind
 `X-Service-Secret`, `POST /v1/vlm/yesno`, `/v1/vlm/short`, `/v1/vlm/json`, `/v1/vlm/snapshot` (1.1.0), `/v1/stt`, `/v1/detect`. The agent is the only
 caller. The node reaches **llama-server (Qwen3-VL-2B + mmproj)** and **whisper.cpp (base.en)** over loopback; clients never do.
 
@@ -64,3 +64,7 @@ max_tokens?, timeout_ms?}`: a source NAME only (`[A-Za-z0-9_-]{1,32}`, never a p
 response has the analysis (`answer` or `text`+`truncated`, `frame_age_ms`, timings) and never the frame; snapshot answers are not
 cached. 404 `unknown_source`, 409 `source_offline` (no readable frame), 429 `queue_full` for a second snapshot of a source inside one
 second. The agent MUST check role and room scope before calling (like yolo-node snapshots). Tests: `tests/test_snapshot.py`.
+
+**Second caller (1.2.0).** `auth.snapshot_verifier_file` (optional) is the SHA-256 verifier of the presence node's own secret. It may
+only call `POST /v1/vlm/snapshot` with mode `yesno`; everything else is 401. It must differ from the agent's. Missing file: no such
+caller (a warning); malformed file: the node refuses to start. Tests: `tests/test_presence_caller.py`.

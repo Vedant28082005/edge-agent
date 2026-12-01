@@ -1,0 +1,5 @@
+# The node protocol engine is tools/sim-esp32/simesp32 (copied next to this package on a node).
+paho-mqtt==2.1.0
+httpx==0.28.1
+jsonschema==4.26.0
+PyYAML==6.0.3

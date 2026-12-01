@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 
 from ..devices import DeviceRegistry
 from ..events import Event, EventBus
-from ..executor import CallOutcome, Executor
+from ..executor import CallOutcome, Executor, UNKNOWN_READING
 from ..devices import Device
 from ..render import (LIST_MAX, ambient_clarifying_text, ambient_proposal_text, describe_outcomes, describe_question, describe_reads, join_names,
                       which_one_text)
@@ -485,6 +485,9 @@ class Scheduler:
         r = out.result
         d = self.registry.devices.get(r.get("endpoint_id"))
         val = r.get("value")
+        if val == UNKNOWN_READING:
+            who = f"{d.name} in {d.room}" if d else "That sensor"
+            return f"{who}: {r.get('capability')} is unknown (no current reading)."
         shown = ("yes" if val else "no") if isinstance(val, bool) else val
         unit = f" {r['unit']}" if r.get("unit") and not isinstance(val, bool) else ""
         who = f"{d.name} in {d.room}" if d else "That sensor"

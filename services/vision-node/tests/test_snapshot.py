@@ -159,8 +159,8 @@ async def test_no_file_is_written(senv, frames):
     assert sorted(str(p) for p in frames.rglob("*")) == before
 
 
-def test_contract_version_is_1_1_0(contract):
-    assert contract.version == "1.1.0"
+def test_contract_version_is_1_2_0(contract):
+    assert contract.version == "1.2.0"
 
 
 @pytest.mark.parametrize("bad", [

@@ -1,0 +1,19 @@
+{
+  "name": "Lamp on when someone appears",
+  "source": "user",
+  "trigger": {
+    "type": "device_state_change",
+    "endpoint_id": "ep_aaaaaaaa",
+    "capability": "motion",
+    "from": false,
+    "to": true
+  },
+  "action": {
+    "type": "set_state",
+    "endpoint_id": "ep_bbbbbbbb",
+    "capability": "power",
+    "value": true
+  },
+  "cooldown_s": 60,
+  "max_runs_per_day": 50
+}

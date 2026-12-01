@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Edge Agent vision-node Internal API
-  version: 1.1.0
+  version: 1.2.0
   description: |
     SERVICE-TO-SERVICE ONLY. How the agent reaches vision-node (`pi-vision`: Qwen3-VL-2B behind llama-server, whisper.cpp,
     and a YOLOv8n fallback, all behind one priority queue). Changing this file requires bumping info.version. The matching
@@ -10,7 +10,8 @@ info:
 
     **Transport and reachability.** Plain HTTP on port 8300, bound to the node's Tailscale address only (never `0.0.0.0`,
     never the LAN). Tailscale (WireGuard) is the transport encryption; the tailnet ACL allows only `pi-brain` to reach
-    `pi-vision:8300`. The agent is the only caller. There is no gateway scope, no user scope and no admin operation.
+    `pi-vision:8300`. The agent is the only caller of everything except the presence node's narrow use of one operation
+    (1.2.0, below). There is no gateway scope, no user scope and no admin operation.
 
     **Authentication is MANDATORY on every operation except `GET /health`.** The agent sends `X-Service-Secret`. The
     secret is a file `/etc/edge-agent/secrets/vision-node-api.secret` on pi-brain (mode 600, owned by the agent user,
@@ -69,6 +70,13 @@ info:
     (429 `queue_full`). Like yolo-node's snapshot the node cannot know who may see which camera: the agent MUST enforce role and
     room scope before calling. A 1.0.0 node has no such operation and answers 404 `bad_request` after authentication; clients read
     `contract_version` from `GET /health` and must fall back (the agent does).
+
+    **Version 1.2.0 (additive): a second, narrow caller, the presence node.** It runs next to vision-node and turns "is a person
+    visible?" into a hub motion sensor. It has its OWN secret (never the agent's: one secret per calling service) and the node
+    holds only that secret's SHA-256 verifier (optional config `auth.snapshot_verifier_file`; absent = no such caller). The same
+    header `X-Service-Secret` carries it. Scope `presence` allows exactly `POST /v1/vlm/snapshot` with `mode: yesno`; every other
+    operation and `mode: short` answer 401 `unauthorized`. It shares the per-source rate limit and the one-job-at-a-time queue
+    with the agent. The two verifiers must differ (the node refuses to start otherwise).
 servers:
   - url: http://pi-vision:8300
     description: Tailscale MagicDNS name; reachable from pi-brain only (tailnet ACL)
@@ -203,7 +211,8 @@ paths:
     post:
       tags: [vlm]
       operationId: visionVlmSnapshot
-      x-scopes: [agent]
+      x-scopes: [agent, presence]
+      security: [{agentSecret: []}, {presenceSecret: []}]
       x-router-source: [vlm_yesno, vlm_short]
       description: |
         Added in 1.1.0. Yes/no or short answer about the current frame of a node-owned frame source (see the API description).
@@ -297,6 +306,13 @@ paths:
         '504': {$ref: '#/components/responses/Error'}
 components:
   securitySchemes:
+    presenceSecret:
+      type: apiKey
+      in: header
+      name: X-Service-Secret
+      description: |
+        presence-node-to-vision-node secret, generated on the node's own host (mode 600). Scope `presence`: only
+        `POST /v1/vlm/snapshot` with `mode: yesno`. Different from the agent secret.
     agentSecret:
       type: apiKey
       in: header

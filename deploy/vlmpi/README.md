@@ -113,3 +113,68 @@ tools\vision-node-smoke.ps1 -Image C:\path\livingroom-person.jpg -Source livingr
 The agent reaches the same source through `sched.nodes.vision.snapshot_sources` (`[{"source_id": "livingroom", "room": "<the hub room name>"}]`),
 so "what do you see in the living room?" and "is anyone in the living room?" work from the chat with no upload. Until the node is upgraded, an agent
 with that config simply finds the node has no snapshot (a 404 is handled neutrally) and answers uploads as before.
+
+## Presence node: a hub motion sensor, camera-free demo
+
+`services/presence-node` (see its README) asks vision-node about the `livingroom` source every 45 s (`poll_s`) and reports
+`motion` to the hub. **Unknown is shown as the node being offline, never as "empty".** It needs vision-node contract 1.2.0.
+Memory: about 40 MB `[est]`; one yes/no costs about 3.5 s `[measured]` of the single model slot per poll.
+
+Run the steps in order. Steps 3 to 6 should take under 10 minutes (the provisioning session expires).
+
+1. Ship and install (starts nothing; creates the presence key on the vlmpi):
+   ```powershell
+   tools\vlmpi-deploy.ps1
+   ```
+2. Adopt the new node config (adds the presence verifier) and restart vision-node:
+   ```powershell
+   ssh vlmpi@100.122.169.70 "mv ~/edge-vision/config/vision-node.json.new ~/edge-vision/config/vision-node.json && systemctl --user restart vision-node && sleep 5 && curl -s http://100.122.169.70:8300/health"
+   ```
+   `/health` shows `"contract_version":"1.2.0"`.
+3. Provision the node from the PC (asks for the admin password; writes git-ignored credentials, prints node id and broker):
+   ```powershell
+   tools\sim-node\provision-sim.ps1 -NodeId presence-livingroom -GatewayUrl https://<pi-brain gateway url>
+   ```
+4. Copy the two credential files to the vlmpi (`<node id>` is the `esp32-...` the script printed):
+   ```powershell
+   scp tools\sim-node\.sim\<node id>\ca.pem tools\sim-node\.sim\<node id>\<node id>.cred vlmpi@100.122.169.70:edge-vision/creds/presence/
+   ssh vlmpi@100.122.169.70 "chmod 600 ~/edge-vision/creds/presence/*"
+   ```
+5. Put the broker address (the host the script printed) into the config and check it:
+   ```powershell
+   ssh vlmpi@100.122.169.70 "sed -i 's/REPLACE_WITH_BROKER_ADDRESS/<broker address>/' ~/edge-vision/config/presence.json && cd ~/edge-vision/app && ~/edge-vision/venv/bin/python -m presence --config ~/edge-vision/config/presence.json --check"
+   ```
+6. Put ONE photo in the source and start the node (no sudo):
+   ```powershell
+   ssh vlmpi@100.122.169.70 "rm -f ~/edge-vision/frames/livingroom/*"
+   scp C:\path\livingroom-empty.jpg vlmpi@100.122.169.70:edge-vision/frames/livingroom/frame.jpg
+   ssh vlmpi@100.122.169.70 "systemctl --user enable --now vision-presence && sleep 10 && systemctl --user --no-pager status vision-presence | head -8"
+   ```
+7. In the dashboard (Admin, pending nodes) approve it: name `Living room presence`, room `Living room`.
+
+### Demo: flip presence by swapping the photo
+
+Keep exactly one file in the folder (with several, the source cycles through them). Each change shows within 45 s.
+
+```powershell
+scp C:\path\livingroom-person.jpg vlmpi@100.122.169.70:edge-vision/frames/livingroom/frame.jpg
+```
+Presence turns **on**. Copy the empty-room photo back and it turns **off**.
+
+```powershell
+ssh vlmpi@100.122.169.70 "rm ~/edge-vision/frames/livingroom/frame.jpg"
+```
+No frame means **unknown**: the sensor shows offline (not "no motion"). Stopping vision-node does the same
+(`ssh vlmpi@100.122.169.70 "systemctl --user stop vision-node"`, then `start`). Chat: "is there motion in the living room?"
+reads this sensor; "is anyone in the living room?" still takes a live snapshot.
+
+### Example automation: lamp on when someone appears
+
+`docs/examples/automation-presence-lamp.json`: when `motion` of Living room presence changes from `false` to `true`, turn the lamp
+on (cooldown 60 s). Create it in the dashboard's Automations tab with the same fields, or `POST /automations` with that JSON after
+replacing `ep_aaaaaaaa` (presence) and `ep_bbbbbbbb` (lamp) with your endpoint ids. `from: false` means it fires only after a real
+"empty", so it does not fire on the node's very first reading. For "turn it off when empty", use `duration_in_state` `motion` =
+`false` for 120 s: offline time never counts.
+
+Stop: `systemctl --user disable --now vision-presence`. The deploy also needs the S16 gateway and agent changes on pi-brain
+(offline sensor = unknown in conditions and chat).

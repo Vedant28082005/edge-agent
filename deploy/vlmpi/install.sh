@@ -23,13 +23,18 @@ python3 -c 'import sys; assert sys.version_info >= (3, 11), sys.version' || { ec
 
 umask 077
 mkdir -p "$BASE/app" "$BASE/config" "$BASE/secrets/verifiers" "$BASE/frames/livingroom"   # frames/<source id>: demo images, never written by the node
-chmod 700 "$BASE/secrets" "$BASE/secrets/verifiers"
+mkdir -p "$BASE/creds/presence"                                                            # ca.pem + <node_id>.cred, copied by hand
+chmod 700 "$BASE/secrets" "$BASE/secrets/verifiers" "$BASE/creds" "$BASE/creds/presence"
 
-# code: the service package and the one contract file it validates against (replaced as a whole, so a partial copy heals)
-rm -rf "$BASE/app/vision_node" "$BASE/app/contracts"
+# code: the packages and the contract files they validate against (replaced as a whole, so a partial copy heals).
+# simesp32 is the node protocol engine the presence node reuses.
+rm -rf "$BASE/app/vision_node" "$BASE/app/presence" "$BASE/app/simesp32" "$BASE/app/contracts"
 cp -r "$STAGE/services/vision-node/vision_node" "$BASE/app/vision_node"
+cp -r "$STAGE/services/presence-node/presence" "$BASE/app/presence"
+cp -r "$STAGE/tools/sim-esp32/simesp32" "$BASE/app/simesp32"
 mkdir -p "$BASE/app/contracts/openapi"
 cp "$STAGE/contracts/openapi/vision-node-internal.yaml" "$BASE/app/contracts/openapi/"
+for f in announce state ack; do cp "$STAGE/contracts/$f.schema.json" "$BASE/app/contracts/"; done
 find "$BASE/app" -name __pycache__ -prune -exec rm -rf {} +
 
 # venv, wheels only (fails loudly if a pinned wheel does not exist for aarch64 / this Python). Re-creates a half-made venv.
@@ -51,6 +56,21 @@ if [ -f "$BASE/config/vision-node.json" ]; then
 else
   mv "$BASE/config/vision-node.json.new" "$BASE/config/vision-node.json"
 fi
+if [ ! -f "$BASE/config/presence.json" ]; then
+  render "$HERE/presence.json.template" > "$BASE/config/presence.json"
+fi
+
+# The presence node's own secret for vision-node: both ends are on this host, so it is made here and never leaves it.
+# Created only when missing (never rotated behind your back); the verifier is re-derived from the secret that exists.
+if [ ! -s "$BASE/secrets/presence.secret" ]; then
+  head -c 32 /dev/urandom | base64 | tr -d '\n' > "$BASE/secrets/presence.secret"
+  rm -f "$BASE/secrets/verifiers/presence.sha256"
+fi
+if [ ! -s "$BASE/secrets/verifiers/presence.sha256" ]; then
+  tr -d '\n' < "$BASE/secrets/presence.secret" | sha256sum | cut -d' ' -f1 | tr -d '\n' > "$BASE/secrets/verifiers/presence.sha256"
+fi
+chmod 600 "$BASE/secrets/presence.secret" "$BASE/secrets/verifiers/presence.sha256"
+
 if [ ! -f "$BASE/config/llama.env" ]; then
   render "$HERE/llama.env.template" > "$BASE/config/llama.env"
 fi
@@ -68,7 +88,7 @@ esac
 [ -x "$VLM_BIN" ] || { echo "llama.env: VLM_BIN is not an executable file: $VLM_BIN"; exit 1; }
 mkdir -p "$UNITS"
 sed -e "s|__VLM_BIN__|$VLM_BIN|" "$HERE/llama-vision.service.template" > "$UNITS/llama-vision.service"
-cp "$HERE/vision-node.service" "$UNITS/"
+cp "$HERE/vision-node.service" "$HERE/vision-presence.service" "$UNITS/"
 systemctl --user daemon-reload || echo "note: systemctl --user is not available in this shell; run daemon-reload in a login session"
 
 # offline self-check: the node must load its config and contract
@@ -91,3 +111,5 @@ else
 fi
 echo "TODO once, by hand with sudo:  sudo loginctl enable-linger $(id -un)"
 echo "Then:  systemctl --user enable --now llama-vision vision-node      (nothing has been started)"
+echo "Presence node (optional): set broker_host in config/presence.json, copy creds into creds/presence/, then"
+echo "       systemctl --user enable --now vision-presence"

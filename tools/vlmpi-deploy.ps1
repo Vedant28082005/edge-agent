@@ -8,7 +8,8 @@
 .PARAMETER StageOnly
   Stage, normalise to LF, run `bash -n` and list the tarball; do not touch the vlmpi.
 .NOTES
-  Sends: services/vision-node/vision_node, contracts/openapi/vision-node-internal.yaml, deploy/vlmpi. Nothing else.
+  Sends: services/vision-node/vision_node, services/presence-node/presence, tools/sim-esp32/simesp32 (node protocol engine),
+  contracts/openapi/vision-node-internal.yaml, contracts/{announce,state,ack}.schema.json, deploy/vlmpi. Nothing else.
   Every text file is converted to LF while staging (this repo lives on Windows). Every .sh file must pass `bash -n`
   locally (Git for Windows bash) before anything is copied, and again on the vlmpi right before it runs.
 #>
@@ -47,7 +48,9 @@ function Find-Bash {
 
 try {
     # 1. stage a copy with LF endings
-    foreach ($item in @('services\vision-node\vision_node', 'contracts\openapi\vision-node-internal.yaml', 'deploy\vlmpi')) {
+    foreach ($item in @('services\vision-node\vision_node', 'services\presence-node\presence', 'tools\sim-esp32\simesp32',
+                        'contracts\openapi\vision-node-internal.yaml', 'contracts\announce.schema.json', 'contracts\state.schema.json',
+                        'contracts\ack.schema.json', 'deploy\vlmpi')) {
         $src = Join-Path $root $item
         $dst = Join-Path $stage $item
         New-Item -ItemType Directory -Force -Path (Split-Path $dst) | Out-Null
@@ -84,7 +87,7 @@ try {
 
     # 3. tarball from the normalised copy
     $ErrorActionPreference = 'Continue'
-    & $tarExe -cf $tar -C $stage services contracts deploy
+    & $tarExe -cf $tar -C $stage services tools contracts deploy
     $rc = $LASTEXITCODE
     $ErrorActionPreference = 'Stop'
     if ($rc -ne 0) { throw 'tar failed' }
