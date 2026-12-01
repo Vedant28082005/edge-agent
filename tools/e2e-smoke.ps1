@@ -9,6 +9,7 @@
   Scenario: bootstrap-admin, login, provision the simulated nodes (+ a third node over fake BLE: wrong PoP refused, correct PoP -> announce -> pending), approve + name endpoints, "turn on the bedroom fan"
   through POST /chat (cmd -> ack -> state -> final SSE), a risk:confirm action through the full token flow, a
   room-restricted guest being refused, a WebSocket ticket connect, a forget that revokes the node's MQTT access.
+  Vision is disabled: the stack never contacts a real vision node, and its vision secrets are throwaway values.
   Prints PASS/FAIL per step; exit code 1 on any failure, 2 if a precondition is missing.
 .PARAMETER SkipBuild
   Reuse the existing edge-agent/<svc>:dev amd64 images instead of building them.
@@ -131,10 +132,19 @@ try {
             Put (Join-Path $sec "$($p[0]).secret") $s
             Put (Join-Path $sec "$($p[1])\$($p[0]).sha256") (Sha256Hex $s)
         }
+        # compose mounts these two vision secrets as files; create them (throwaway values, no verifier anywhere) so Docker never
+        # makes a directory in their place. Vision itself is disabled below.
+        foreach ($f in 'gateway-vision.secret', 'vision-node-api.secret') { Put (Join-Path $sec $f) (Rand 32) }
         # non-secret config from the shipped templates
         (Get-Content (Join-Path $root 'deploy\config\device-hub.json.template') -Raw).Replace('__BROKER_HOST__', '127.0.0.1') | Set-Content -Encoding ascii (Join-Path $cfg 'device-hub.json')
-        Copy-Item (Join-Path $root 'deploy\config\gateway.json') $cfg
-        (Get-Content (Join-Path $root 'deploy\config\agent.json') -Raw).Replace('http://host.docker.internal:8080', 'http://llm:8080') | Set-Content -Encoding ascii (Join-Path $cfg 'agent.json')
+        # NO real vision node: the shipped files name the live one. The gateway has no "disabled" switch, so its upstream is a
+        # closed loopback port inside its own container; the agent's vision node is switched off.
+        $gc = Get-Content (Join-Path $root 'deploy\config\gateway.json') -Raw | ConvertFrom-Json
+        $gc.vision.url = 'http://127.0.0.1:9'
+        Put (Join-Path $cfg 'gateway.json') ($gc | ConvertTo-Json -Depth 10)
+        $ac = (Get-Content (Join-Path $root 'deploy\config\agent.json') -Raw).Replace('http://host.docker.internal:8080', 'http://llm:8080') | ConvertFrom-Json
+        $ac.sched = [pscustomobject]@{ nodes = [pscustomobject]@{ vision = [pscustomobject]@{ enabled = $false } } }
+        Put (Join-Path $cfg 'agent.json') ($ac | ConvertTo-Json -Depth 10)
         foreach ($d in 'device-hub', 'gateway', 'agent') { New-Item -ItemType Directory -Force (Join-Path $data $d) | Out-Null }
         # mock LLM backend: the agent image running tools/e2e/mock_llm_server.py (ScriptedLLM behind llama-server's HTTP routes)
         $mock = Fwd (Join-Path $root 'tools\e2e\mock_llm_server.py')
@@ -166,6 +176,25 @@ services:
         & docker @compose config -q 2>&1 | Out-Null
         $LASTEXITCODE -eq 0
     }
+    Step 'every secret, config and verifier compose mounts exists before up (Docker would create a directory)' {
+        $pp = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        $j = (& docker @compose config --format json 2>$null) -join "`n" | ConvertFrom-Json
+        $ErrorActionPreference = $pp
+        $roots = @((Fwd $sec), (Fwd $cfg))
+        $seen = 0
+        foreach ($svc in $j.services.PSObject.Properties.Value) {
+            foreach ($v in @($svc.volumes | Where-Object { $_.type -eq 'bind' })) {
+                $src = Fwd $v.source
+                if (-not ($roots | Where-Object { $src.StartsWith("$_/", [StringComparison]::OrdinalIgnoreCase) })) { continue }
+                $seen++
+                Need (Test-Path -LiteralPath $v.source) "missing mount source: $src"
+                if ($src -match '\.(secret|password|json)$') { Need (Test-Path -LiteralPath $v.source -PathType Leaf) "not a file: $src" }
+            }
+        }
+        Need ($seen -ge 10) "only $seen secret/config mounts found"
+        $true
+    }
+    if ($script:results | Where-Object { -not $_.Ok }) { throw 'preflight failed: not starting the stack' }
     Step 'stack starts and device-hub, gateway, agent report healthy' {
         $o = Dc up -d 2>&1
         Need ($LASTEXITCODE -eq 0) ($o -join ' ')
@@ -202,6 +231,12 @@ services:
         $script:tok = $r.Json.access_token
         $bad = Api POST '/auth/login' @{ username = 'admin'; password = 'wrong-password-123' }  # scan-ok: test fixture, not a credential
         Need ($bad.Status -eq 401) "wrong password gave $($bad.Status)"
+        $true
+    }
+    Step 'vision is disabled in this stack: /system/health reports vision-node down' {
+        $r = Api GET '/system/health' $null $tok
+        $row = $r.Json.nodes | Where-Object { $_.name -eq 'vision-node' }
+        Need ($r.Status -eq 200 -and $row -and $row.up -eq $false) "health: $($r.Text)"
         $true
     }
     $n1 = 'esp32-a1b2c3d4e501'; $n2 = 'esp32-a1b2c3d4e502'
