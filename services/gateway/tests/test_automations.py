@@ -549,7 +549,7 @@ def test_samples_validate_against_what_the_gateway_emits(gw):
                          ("automation-kill-switch", "AutomationKillSwitch")):
         for f in (CONTRACTS / "samples" / kind / "valid").glob("*.json"):
             validate({"$ref": f"#/components/schemas/{schema}"}, json.loads(f.read_text(encoding="utf-8")))
-    assert SPEC["info"]["version"] == "2.13.0"
+    assert SPEC["info"]["version"] == "2.14.0"
 
 
 def test_hub_event_stream_feeds_the_engine(gw):
@@ -662,3 +662,17 @@ def test_the_documented_presence_example_is_valid_and_works(gw):
     sync(gw)
     state(gw, PRESENCE, motion=True)                      # empty -> someone: the lamp goes on
     assert outcomes(gw, rid) == ["fired"] and len(hub_sets(gw)) == 1
+
+
+# ================================================================== online/offline reaches open dashboards (gateway 2.14.0)
+def test_node_online_changes_are_announced_as_registry_changed_to_those_who_can_see_it():
+    from gateway.events import Broadcaster, online_changed_event
+    bc = Broadcaster()
+    bc.node_of = {"ep_00000009": PNODE, "ep_0000000a": PNODE, "ep_00000001": "esp32-aabbccddeeff"}
+    bc.registry_version = 7
+    ev = online_changed_event({"type": "node_status", "data": {"node_id": PNODE, "online": False}}, bc)
+    assert ev.type == "registry_changed" and ev.data == {"version": 7, "endpoint_ids": ["ep_00000009", "ep_0000000a"]}
+    assert ev.endpoint_ids == ["ep_00000009", "ep_0000000a"] and not ev.admin_only        # room filtered, not admin only
+    validate({"$ref": "#/components/schemas/WsMessage"}, {"type": ev.type, **ev.data})
+    for data in ({"node_id": "esp32-ffffffffffff", "online": False}, {"node_id": "junk", "online": False}, {}):
+        assert online_changed_event({"type": "node_status", "data": data}, bc) is None

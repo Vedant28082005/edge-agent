@@ -499,6 +499,9 @@ export interface paths {
          * @description WebSocket upgrade. The server pushes JSON messages `{type, ...}` filtered by the caller's role and rooms.
          *     Types: `state`, `perception`, `scenes_changed`, `registry_changed`, `notification`, `automation_notification`, `automations_changed`, `async_result` (late VLM answer) and the
          *     confirmation and settle messages below. Settle events are **their own types and are NOT generic notifications**.
+         *     `registry_changed` is also sent (2.14.0) when a node goes online or offline, listing that node's endpoints, because their
+         *     `online` flag in `GET /devices` changed: clients refetch. A sensor of an offline endpoint has no current value and must be
+         *     shown as unknown, never with the last one.
          *
          *     * `confirmation_request` `{request_id, summary, action, action_hash, expires_in_s}`: a `risk: confirm` action awaits this user.
          *     * `confirmation_declined` `{request_id, summary}`: the user declined; nothing was executed.

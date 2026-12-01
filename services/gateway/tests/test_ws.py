@@ -263,13 +263,15 @@ def test_hub_events_flow_end_to_end_through_the_subscriber(gw):
             h.push("state", {"endpoint_id": "ep_00000003", "values": {"lock": "unlocked"}, "ts": 1_700_000_001})
             h.push("state", {"endpoint_id": "ep_00000001", "values": {"power": True}, "ts": 1_700_000_002})
             h.push("node_status", {"node_id": "esp32-aabbccddeeff", "online": True})
-            seen = collect(a, 3)
-            assert [m.get("endpoint_id") or m["type"] for m in seen] == ["ep_00000003", "ep_00000001", "notification"]
-            msgs = collect(g, 1)
+            seen = collect(a, 4)                      # 2.14.0: a node status change also says "refetch /devices"
+            assert [m.get("endpoint_id") or m["type"] for m in seen] == ["ep_00000003", "ep_00000001", "registry_changed", "notification"]
+            msgs = collect(g, 2)
             time.sleep(0.4)                                                  # a reconnect must not replay (Last-Event-ID)
             gw.pub.portal.call(gw.ctx.bc.publish, Event("notification", {"level": "info", "text": "SENTINEL"}))
             sentinel = collect(g, 1)                                         # the very next message is the sentinel: no replays
-            assert [m["endpoint_id"] for m in msgs] == ["ep_00000001"] and sentinel[0]["text"] == "SENTINEL"
+            assert msgs[0]["endpoint_id"] == "ep_00000001" and sentinel[0]["text"] == "SENTINEL"
+            assert msgs[1]["type"] == "registry_changed" and "ep_00000001" in msgs[1]["endpoint_ids"]
+            assert "ep_00000003" not in msgs[1]["endpoint_ids"] and set(msgs[1]["endpoint_ids"]) < set(seen[2]["endpoint_ids"])
         finally:
             gw.pub.portal.call(gw.ctx.shutdown)
             ws_a.__exit__(None, None, None)
