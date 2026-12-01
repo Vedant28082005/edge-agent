@@ -14,7 +14,6 @@ function describe(m: ReturnType<typeof useLive>["feed"][number]["msg"], nameOf: 
     case "notification": return `${m.level}: ${m.text}`;
     case "automation_notification": return `${m.level}: ${m.text}`;
     case "async_result": return `async ${m.kind}: ${m.text}`;
-    case "registry_changed": return `registry changed (v${m.version})`;
     case "scenes_changed": return `scene ${m.scene_id} ${m.change}`;
     default: return m.type;
   }
@@ -22,13 +21,15 @@ function describe(m: ReturnType<typeof useLive>["feed"][number]["msg"], nameOf: 
 
 export function Activity() {
   const { feed, ws, endpoints } = useLive();
+  // `registry_changed` only tells the app to reload the device list (live.tsx); it is not an event for people.
+  const shown = feed.filter((f) => f.msg.type !== "registry_changed");
   const nameOf = (id: string) => (endpoints ?? []).find((e) => e.endpoint_id === id)?.name ?? "A device";
   return (
     <section>
       <h2>Activity <span className={`ws ws-${ws}`}>{ws === "open" ? "live" : ws}</span></h2>
-      {feed.length === 0 && <div className="empty"><p><strong>Nothing yet</strong></p><p className="small">Events appear here as they arrive.</p></div>}
+      {shown.length === 0 && <div className="empty"><p><strong>Nothing yet</strong></p><p className="small">Events appear here as they arrive.</p></div>}
       <ul className="plain feed">
-        {feed.map((f) => (
+        {shown.map((f) => (
           <li key={f.id}><time>{new Date(f.at).toLocaleTimeString()}</time> <span>{describe(f.msg, nameOf)}</span></li>
         ))}
       </ul>
