@@ -3,7 +3,7 @@ Prints the node's /health (unauthenticated) and the secret file's size only, nev
 import urllib.request
 
 URL = "http://100.122.169.70:8300/health"
-SECRET = "/etc/edge-agent/secrets/vision-node-api.secret"
+SECRET = "/etc/edge-agent/secrets/vision-node-api.secret"  # scan-ok: a file path, not a credential
 
 with urllib.request.urlopen(URL, timeout=5) as r:
     print("health", r.status, r.read(600).decode("utf-8", "replace"))
