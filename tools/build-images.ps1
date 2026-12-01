@@ -52,7 +52,7 @@ if ($Relock) {
         $out = Join-Path $root "deploy\docker\requirements-$n.lock"
         $cmd = "python -m venv /tmp/v && /tmp/v/bin/pip install -q --default-timeout 120 --retries 5 --only-binary=:all: -r /req.txt && " +
                "{ echo '# Pinned for linux/aarch64, CPython 3.11 (resolved with pip --only-binary=:all: from services/$n/requirements.txt, then pip freeze).'; " +
-               "echo '# Regenerate: tools\build-images.ps1 -Relock   (never edit by hand; every entry is a wheel, no compilers needed)'; " +
+               "printf '%s\n' '# Regenerate: tools\build-images.ps1 -Relock   (never edit by hand; every entry is a wheel, no compilers needed)'; " +
                "/tmp/v/bin/pip freeze --all | grep -v -E '^(pip|setuptools|wheel)=='; } > /out/requirements-$n.lock"
         Invoke-Docker @('run', '--rm', '--platform', 'linux/arm64', '-v', "${req}:/req.txt:ro", '-v', "$(Join-Path $root 'deploy\docker'):/out", 'python:3.11-slim-bookworm', 'sh', '-c', $cmd)
     }
