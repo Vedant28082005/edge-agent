@@ -2,10 +2,10 @@
 
     python3 dump_traces.py DB_COPY OUT.json [N]
 
-The trace table holds no user text by design, so each trace is joined with the chat history (`messages`): the newest user
-message of the same user at or before the trace's timestamp (within 180 s), and the assistant message that followed it.
-Guest turns are never persisted, so those show "(not stored)". Nothing here prints a secret: traces carry route, ids,
-counts and timings, and the model's raw reply truncated to 300 characters."""
+The trace table holds no user text by design, so each trace is joined with the chat history (`messages`) by `req_id`.
+A turn with no stored message under its req_id (guests are never persisted; turns from before v24 carry no req_id) shows
+"(not stored)": nothing is matched by time. Nothing here prints a secret: traces carry route, ids, counts and timings,
+and the model's raw reply truncated to 300 characters."""
 from __future__ import annotations
 
 import json
@@ -25,18 +25,15 @@ def main() -> None:
     con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
     con.row_factory = sqlite3.Row
     rows = con.execute("SELECT * FROM turn_traces ORDER BY id DESC LIMIT ?", (n,)).fetchall()
+    has_req_id = "req_id" in {c["name"] for c in con.execute("PRAGMA table_info(messages)")}
     result = []
     for r in rows:
         d = json.loads(r["detail"])
-        user_text, reply = "(not stored)", ""
-        if r["user_id"]:
-            m = con.execute("SELECT id, text FROM messages WHERE user_id=? AND role='user' AND ts<=? AND ts>=? ORDER BY id DESC LIMIT 1",
-                            (r["user_id"], r["ts"] + 1, r["ts"] - 180)).fetchone()
-            if m:
-                user_text = m["text"]
-                a = con.execute("SELECT text FROM messages WHERE user_id=? AND role='assistant' AND id>? ORDER BY id LIMIT 1",
-                                (r["user_id"], m["id"])).fetchone()
-                reply = a["text"] if a else ""
+        texts = {}
+        if has_req_id and r["req_id"] and r["user_id"]:
+            for m in con.execute("SELECT role, text FROM messages WHERE req_id=? AND user_id=? ORDER BY id", (r["req_id"], r["user_id"])):
+                texts.setdefault(m["role"], m["text"])
+        user_text, reply = texts.get("user", "(not stored)"), texts.get("assistant", "")
         row = {"id": r["id"], "req_id": r["req_id"], "time": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r["ts"])), "user_id": r["user_id"],
                "user_text": user_text, "reply": reply}
         row.update({k: d.get(k) for k in KEEP if k in d})

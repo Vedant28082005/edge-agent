@@ -17,7 +17,7 @@ from collections import OrderedDict
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS messages(
   id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, session_id TEXT NOT NULL,
-  role TEXT NOT NULL CHECK(role IN ('user','assistant')), text TEXT NOT NULL, ts REAL NOT NULL);
+  role TEXT NOT NULL CHECK(role IN ('user','assistant')), text TEXT NOT NULL, ts REAL NOT NULL, req_id TEXT);
 CREATE INDEX IF NOT EXISTS messages_user ON messages(user_id, session_id, id);
 CREATE TABLE IF NOT EXISTS summaries(
   user_id TEXT NOT NULL, session_id TEXT NOT NULL, text TEXT NOT NULL, upto_id INTEGER NOT NULL DEFAULT 0, ts REAL NOT NULL,
@@ -46,6 +46,8 @@ class Store:
         if path != ":memory:":
             self._db.execute("PRAGMA journal_mode=WAL")
         self._db.executescript(SCHEMA)
+        if "req_id" not in {r["name"] for r in self._db.execute("PRAGMA table_info(messages)")}:
+            self._db.execute("ALTER TABLE messages ADD COLUMN req_id TEXT")     # a database from before v24; nullable
         self._guest: OrderedDict[tuple[str, str], list[tuple[str, str]]] = OrderedDict()
         self._guest_cache = guest_cache
         # Pending clarification per (user_id, session_id): the ORIGINAL intent (ambient domain+direction, so far)
@@ -62,7 +64,8 @@ class Store:
             return self._db.execute(sql, args).fetchall()
 
     # ------------------------------------------------------------------------------------------ conversation
-    def add_message(self, user_id: str, session_id: str, role: str, text: str, guest: bool = False) -> None:
+    def add_message(self, user_id: str, session_id: str, role: str, text: str, guest: bool = False,
+                    req_id: str | None = None) -> None:
         if guest:
             key = (user_id, session_id)
             h = self._guest.setdefault(key, [])
@@ -72,8 +75,8 @@ class Store:
             while len(self._guest) > self._guest_cache:
                 self._guest.popitem(last=False)
             return
-        self._q("INSERT INTO messages(user_id,session_id,role,text,ts) VALUES(?,?,?,?,?)",
-                (user_id, session_id, role, text, time.time()))
+        self._q("INSERT INTO messages(user_id,session_id,role,text,ts,req_id) VALUES(?,?,?,?,?,?)",
+                (user_id, session_id, role, text, time.time(), req_id))
 
     def recent(self, user_id: str, session_id: str, n: int = 4, guest: bool = False) -> list[tuple[str, str]]:
         if guest:

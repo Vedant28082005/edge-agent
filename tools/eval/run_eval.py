@@ -123,30 +123,36 @@ def password_for(who: str, env: str) -> str:
 
 
 # --------------------------------------------------------------------------------------------- reset / setup
-def reset_devices(gw: Gateway, roles: ek.Roles, eps, settle: float) -> int:
-    n = 0
-    for ep in eps:
-        d = roles.devices.get(ep)
-        if not d or d.get("risk") == "confirm":
-            continue                                         # a risk:confirm device is never touched by this tool
-        caps = ek._caps(d)
-        state = d.get("state") or {}
-        if "power" in caps and caps["power"].get("kind", "actuator") == "actuator" and state.get("power") is not False:
-            n += gw.set(ep, "power", False)
-        if "position" in caps and caps["position"].get("kind", "actuator") == "actuator" and state.get("position") not in (0, None):
-            n += gw.set(ep, "position", 0)
-    if n and settle:
+def reset_devices(gw: Gateway, roles: ek.Roles, eps, settle: float) -> list[tuple[str, str, object]]:
+    """Switch off / close whatever is on NOW among `eps`; returns what was asked for (checked by `prepare`)."""
+    writes = ek.reset_writes(roles, eps, ek.states_of(gw.devices()))
+    sent = sum([gw.set(*w) for w in writes])
+    if sent and settle:
         time.sleep(settle)
-    return n
+    return writes
 
 
-def apply_setup(gw: Gateway, roles: ek.Roles, setup: list, settle: float) -> None:
-    for s in setup:
-        d = roles.devices.get(s["ep"])
-        if d and d.get("risk") != "confirm":
-            gw.set(s["ep"], s["cap"], s["value"])
-    if setup and any(s["cap"] == "position" for s in setup):
+def apply_setup(gw: Gateway, roles: ek.Roles, setup: list, settle: float) -> list[tuple[str, str, object]]:
+    writes = [(s["ep"], s["cap"], s["value"]) for s in setup
+              if s["ep"] in roles.devices and roles.devices[s["ep"]].get("risk") != "confirm"]
+    for w in writes:
+        gw.set(*w)
+    if any(cap == "position" for _, cap, _ in writes):
         time.sleep(settle)
+    return writes
+
+
+def prepare(gw: Gateway, roles: ek.Roles, eps, setup: list, settle: float) -> list[str]:
+    """Reset, set up, then read the hub back, with one retry. Returns what still differs: a failed write (offline, rate
+    limit) must not be scored against the agent."""
+    problems: list[str] = []
+    for attempt in range(2):
+        wanted = reset_devices(gw, roles, eps, settle) + apply_setup(gw, roles, setup, settle)
+        problems = ek.unmet(roles, wanted, ek.states_of(gw.devices())) if wanted else []
+        if not problems or attempt:
+            break
+        time.sleep(settle)
+    return problems
 
 
 # --------------------------------------------------------------------------------------------- run
@@ -193,10 +199,16 @@ def cmd_run(a) -> None:
             rows.append({"config": a.label, "id": case.id, "step": 0, "category": case.cat, "role": case.role, "phrase": "", "correct": "skip", "notes": case.skip})
             continue
         who = guest if case.role == "guest" else gw
-        reset_devices(gw, roles, touched, a.settle)
+        setup_eps = {s["ep"] for s in case.setup}
+        problems = prepare(gw, roles, touched, case.setup, a.settle)
         touched.clear()
-        apply_setup(gw, roles, case.setup, a.settle)
-        touched.update(s["ep"] for s in case.setup)
+        touched.update(setup_eps)
+        if problems:
+            note = "setup failed: " + "; ".join(problems)
+            print(f"  -- {case.id}: {note}")
+            rows.append({"config": a.label, "id": case.id, "step": 0, "category": case.cat, "role": case.role, "phrase": "",
+                         "correct": "skip", "notes": note})
+            continue
         session = f"eval-{stamp}-{case.id}"
         for st in case.steps:
             if st.risk_confirm and not send_risky:

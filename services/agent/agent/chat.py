@@ -750,8 +750,8 @@ class ChatService:
             for i in range(0, len(words), 3):
                 await ctx.emit("token", {"text": " ".join(words[i:i + 3]) + (" " if i + 3 < len(words) else "")})
         self._note_context(ctx, outs, final, view)
-        self.store.add_message(user, sess, "user", text, guest)
-        self.store.add_message(user, sess, "assistant", final, guest)
+        self.store.add_message(user, sess, "user", text, guest, req_id=ctx.req_id)
+        self.store.add_message(user, sess, "assistant", final, guest, req_id=ctx.req_id)
         if self.sched:
             self.sched.memory.fold(user, sess, guest=guest)
         else:
