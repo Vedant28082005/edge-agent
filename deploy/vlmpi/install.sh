@@ -104,16 +104,25 @@ sed -e "s|__WHISPER_BIN__|$WHISPER_BIN|" -e "s|__WHISPER_LIB_DIR__|$(dirname "$W
 cp "$HERE/vision-node.service" "$HERE/vision-presence.service" "$UNITS/"
 systemctl --user daemon-reload || echo "note: systemctl --user is not available in this shell; run daemon-reload in a login session"
 
-# offline self-check: the node must load its config and contract
-( cd "$BASE/app" && PYTHONPATH="$BASE/app" "$BASE/venv/bin/python" - <<'PY'
-import os
+# offline self-check: the node must load its config and contract. An upgrade can remove a config key, so the kept config may
+# no longer load: then the new rendering is checked instead and you are told to adopt it before (re)starting the node.
+check_config() {  # $1 = config file
+  ( cd "$BASE/app" && PYTHONPATH="$BASE/app" "$BASE/venv/bin/python" - "$1" <<'PY'
+import sys
 from vision_node.config import load_config
 from vision_node.contract import Contract
-c = load_config(os.path.expanduser("~/edge-vision/config/vision-node.json")).validate(mock=False)
+c = load_config(sys.argv[1]).validate(mock=False)
 Contract(c.contracts_dir)
 print("config + contract OK:", c.host, c.port, "whisper", c.whisper_enabled, "vlm_max_side", c.vlm_max_side)
 PY
-)
+  )
+}
+if ! check_config "$BASE/config/vision-node.json"; then
+  [ -f "$BASE/config/vision-node.json.new" ] || { echo "config/vision-node.json does not load"; exit 1; }
+  check_config "$BASE/config/vision-node.json.new" || { echo "the new rendering does not load either"; exit 1; }
+  echo "ACTION REQUIRED: the existing config/vision-node.json is not valid for this version."
+  echo "     Adopt config/vision-node.json.new before (re)starting vision-node."
+fi
 
 echo
 if [ -s "$BASE/secrets/verifiers/agent.sha256" ]; then

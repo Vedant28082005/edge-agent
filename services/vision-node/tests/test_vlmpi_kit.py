@@ -302,3 +302,35 @@ def test_the_node_config_template_points_at_the_whisper_unit_on_loopback():
     WhisperStt(cfg["whisper"]["url"])                                   # loopback is the only thing the node accepts
     unit = (KIT / "whisper-vision.service.template").read_text()
     assert "StandardOutput=null" in unit and "StandardError=null" in unit and "MemoryMax=" in unit
+
+
+@needs_bash
+def test_install_sh_survives_a_kept_config_that_no_longer_loads(tmp_path):
+    """An upgrade removed a config key: the install completes, keeps the file and says to adopt the new rendering."""
+    home = tmp_path / "home"
+    cfg = home / "edge-vision" / "config"
+    cfg.mkdir(parents=True)
+    (cfg / "llama.env").write_text(LLAMA_ENV)
+    (cfg / "whisper.env").write_text(WHISPER_ENV)
+    (cfg / "vision-node.json").write_text('{"removed_key": 1}')
+    stubs = tmp_path / "stubs"
+    stubs.mkdir()
+    # the stub python rejects any config file that mentions removed_key, like the real loader rejects unknown keys
+    stub = PYTHON3_STUB.replace('if [ "$1" = "-" ]; then cat > /dev/null; echo "config + contract OK: stub"; fi',
+                                'if [ "$1" = "-" ]; then cat > /dev/null; grep -q removed_key "$2" && exit 1; echo "config + contract OK: stub"; fi')
+    assert stub != PYTHON3_STUB
+    (stubs / "python3").write_text(stub, newline="\n")
+    (stubs / "systemctl").write_text("#!/bin/bash\nexit 0\n", newline="\n")
+    stage = tmp_path / "stage"
+    shutil.copytree(KIT, stage / "deploy" / "vlmpi")
+    pkg = stage / "services" / "vision-node" / "vision_node"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("")
+    (stage / "contracts" / "openapi").mkdir(parents=True)
+    (stage / "contracts" / "openapi" / "vision-node-internal.yaml").write_text("x: 1\n")
+    add_other_sources(stage)
+    env = {"HOME": str(home), "PATH": f"{stubs.as_posix()}:/usr/bin:/bin", "SystemRoot": r"C:\Windows"}
+    r = subprocess.run([bash(), (stage / "deploy" / "vlmpi" / "install.sh").as_posix(), "100.64.0.9"],
+                       capture_output=True, text=True, env=env, timeout=90)
+    assert r.returncode == 0 and "ACTION REQUIRED" in r.stdout, (r.stdout, r.stderr)
+    assert (cfg / "vision-node.json").read_text() == '{"removed_key": 1}' and (cfg / "vision-node.json.new").is_file()
