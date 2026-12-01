@@ -2,19 +2,17 @@
 
     question -> kind -> candidate sources that CAN answer it -> cheapest AVAILABLE one; failures fall up the cost ladder
 
-Sources, cheapest first by the seed table: `sensor` (read_sensor through the hub), `yolo_jetson` / `yolo_pi` (object
-presence and counts), `vlm_yesno`, `vlm_short`, `vlm_json`, `llm` (the always-available last resort). The cost table
-lives in config (`SchedConfig.costs`, every entry flagged `est` or `measured`) and each observed latency updates an EWMA,
-so the order adapts to what the hardware actually does. A source that has just failed is skipped for `breaker_s`; health
-reports (`update_health`, fed from `node_health` events) gate availability, e.g. VLM below 400 MB MemAvailable, Jetson
-down so YOLO runs on the Pi or is skipped.
+Sources, cheapest first by the seed table: `sensor` (read_sensor through the hub), `vlm_yesno`, `vlm_short`, `vlm_json`, `llm`
+(the always-available last resort). The cost table lives in config (`SchedConfig.costs`, every entry flagged `est` or
+`measured`) and each observed latency updates an EWMA, so the order adapts to what the hardware actually does. A source that has
+just failed is skipped for `breaker_s`; health reports (`update_health`, fed from the node's /health) gate availability, e.g. the
+VLM below 400 MB MemAvailable.
 
-No new agent tool is involved: `sensor` is the existing `read_sensor` through the executor; the vision sources are behind
-the `PerceptionBackend` interface (`sched/nodes.py`: `VisionNodeClient` for vlm_yesno / vlm_short / vlm_json / yolo_pi,
-`YoloNodeClient` for yolo_jetson, per vision-node-internal.yaml and yolo-node-internal.yaml). They are unavailable until a
-backend is registered, and the nodes are disabled by default (`SchedConfig.nodes`). A 429 `queue_full` is "busy": the ladder
-moves on without tripping the breaker or touching the EWMA. A `yolo_jetson` question with no attached image may use a
-camera snapshot, but only for an admin or member whose scope covers the camera's room (never a guest; fail closed)."""
+No new agent tool is involved: `sensor` is the existing `read_sensor` through the executor; the vision sources are behind the
+`PerceptionBackend` interface (`sched/nodes.py`: `VisionNodeClient`, per vision-node-internal.yaml). They are unavailable until a
+backend is registered, and the node is disabled by default (`SchedConfig.nodes`). A 429 `queue_full` is "busy": the ladder moves on
+without tripping the breaker or touching the EWMA. A question with no attached image may use the node's own frame source
+(snapshot), but only for an admin or member whose scope covers the source's room (never a guest; fail closed)."""
 from __future__ import annotations
 
 import time
@@ -25,7 +23,7 @@ from ..devices import DeviceRegistry
 from .config import DEFAULT_COSTS, SchedConfig
 from .text import normalise, score_device, stem
 
-SOURCES = ("sensor", "yolo_jetson", "yolo_pi", "vlm_yesno", "vlm_short", "vlm_json", "llm")
+SOURCES = ("sensor", "vlm_yesno", "vlm_short", "vlm_json", "llm")
 
 # question kinds
 SENSOR_Q, PRESENCE_Q, YESNO_Q, OPEN_Q, STRUCT_Q, OTHER_Q = "sensor", "presence", "yesno", "open", "structured", "other"
@@ -36,7 +34,7 @@ _SENSOR_WORDS = {  # word -> sensor capability
     "battery": "battery", "watts": "power_w", "wattage": "power_w", "voltage": "voltage_v",
     "current": "current_a", "motion": "motion", "movement": "motion"}
 _CONTACT_WORDS = {"open", "closed", "shut"}
-_COCO = {"person", "people", "someone", "anyone", "anybody", "somebody", "man", "woman", "kid", "child", "dog", "cat",
+_PRESENCE_WORDS = {"person", "people", "someone", "anyone", "anybody", "somebody", "man", "woman", "kid", "child", "dog", "cat",
          "car", "bicycle", "bike", "package", "parcel", "bird", "intruder"}
 _VISUAL_HINT = {"camera", "see", "image", "picture", "photo", "visible", "looks", "look", "porch", "doorstep", "driveway",
                 "garden", "yard", "street", "outside"}
@@ -73,7 +71,7 @@ class BackendAnswer:
 
 
 class PerceptionBackend(Protocol):
-    """Implemented by the vision-node / yolo-node clients (`sched/nodes.py`). `source` is one of the vision sources above.
+    """Implemented by the vision-node client (`sched/nodes.py`). `source` is one of the vision sources above.
     `images` holds `NodeImage`s (the caller's uploads) or, for the sources in the backend's `SNAPSHOT_SOURCES`, one
     `SnapshotRef` the scheduler obtained from that backend's role- and room-checked `snapshot_source`."""
     def supports(self, source: str) -> bool: ...
@@ -122,12 +120,9 @@ class Availability:
     def recovered(self, source: str) -> None:
         self._down_until.pop(source, None)
 
-    def check(self, source: str, has_image: bool, can_snapshot=False) -> tuple[bool, str]:
-        """`can_snapshot`: the set of sources a role- and room-checked camera snapshot can serve for this caller (a bare True
-        means just yolo_jetson, the pre-1.1.0 meaning)."""
-        if can_snapshot is True:
-            can_snapshot = frozenset({"yolo_jetson"})
-        snap_ok = bool(can_snapshot) and source in can_snapshot
+    def check(self, source: str, has_image: bool, can_snapshot=()) -> tuple[bool, str]:
+        """`can_snapshot`: the set of sources a role- and room-checked snapshot can serve for this caller."""
+        snap_ok = source in (can_snapshot or ())
         if source == "llm":
             return True, ""
         if self.clock() < self._down_until.get(source, 0.0):
@@ -138,8 +133,7 @@ class Availability:
             return False, "no_backend"
         if not has_image and not snap_ok:
             return False, "no_image_or_camera"
-        node = {"yolo_jetson": "jetson-yolo", "yolo_pi": "pi-vision"}.get(source, "pi-vision")
-        h = self.health.get(node)
+        h = self.health.get("pi-vision")
         if h is not None and not h["up"]:
             return False, "node_down"
         if source.startswith("vlm") and h is not None and h.get("mem_available_mb") is not None \
@@ -155,12 +149,12 @@ def classify(text: str) -> str:
     stems = {stem(t) for t in toks}
     if not toks:
         return OTHER_Q
-    if toks & _STRUCT_HINT and (toks & _VISUAL_HINT or toks & _COCO):
+    if toks & _STRUCT_HINT and (toks & _VISUAL_HINT or toks & _PRESENCE_WORDS):
         return STRUCT_Q
     asks = text.strip().endswith("?") or s.split()[0] in _QUESTION_START
     if not asks:
         return OTHER_Q
-    if toks & _COCO or stems & _COCO:
+    if toks & _PRESENCE_WORDS or stems & _PRESENCE_WORDS:
         return PRESENCE_Q
     if toks & set(_SENSOR_WORDS) or (toks & _CONTACT_WORDS):
         return SENSOR_Q
@@ -206,7 +200,7 @@ class CostRouter:
         self.avail = availability or Availability(self.cfg)
 
     def route(self, text: str, reg: DeviceRegistry, has_image: bool = False, role: str = "member",
-              can_snapshot=False) -> RouteDecision:
+              can_snapshot=()) -> RouteDecision:
         kind = classify(text)
         if kind == OTHER_Q:
             return RouteDecision(kind, "llm", ladder=["llm"], detail="not a perception question")
@@ -217,7 +211,7 @@ class CostRouter:
             if sensor is not None:
                 wants.append("sensor")
         elif kind == PRESENCE_Q:
-            wants += ["yolo_jetson", "yolo_pi", "vlm_yesno", "vlm_short"]
+            wants += ["vlm_yesno", "vlm_short"]
         elif kind == YESNO_Q:
             wants += ["vlm_yesno", "vlm_short"]
         elif kind == OPEN_Q:

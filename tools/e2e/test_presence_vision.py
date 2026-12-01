@@ -53,7 +53,7 @@ def vision(tmp_path):
     (tmp_path / "presence.sha256").write_text(hashlib.sha256(PRESENCE_KEY.encode()).hexdigest())
     cfg = {"node": "vlmpi", "http": {"host": "127.0.0.1", "port": port}, "contracts_dir": str(ROOT / "contracts"),
            "auth": {"verifier_file": str(tmp_path / "agent.sha256"), "snapshot_verifier_file": str(tmp_path / "presence.sha256")},
-           "whisper": {"enabled": False}, "yolo": {"enabled": False},
+           "whisper": {"enabled": False},
            "sources": {"livingroom": {"kind": "folder", "path": str(folder)}}}
     (tmp_path / "node.json").write_text(json.dumps(cfg))
     svc = ROOT / "services" / "vision-node"

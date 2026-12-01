@@ -1,7 +1,7 @@
 # vision-node (pi-vision, port 8300)
 
-Implements `contracts/openapi/vision-node-internal.yaml` (v1.2.0) **exactly**: `GET /health` (open) and, behind
-`X-Service-Secret`, `POST /v1/vlm/yesno`, `/v1/vlm/short`, `/v1/vlm/json`, `/v1/vlm/snapshot` (1.1.0), `/v1/stt`, `/v1/detect`. The agent is the only
+Implements `contracts/openapi/vision-node-internal.yaml` (v2.0.0) **exactly**: `GET /health` (open) and, behind
+`X-Service-Secret`, `POST /v1/vlm/yesno`, `/v1/vlm/short`, `/v1/vlm/json`, `/v1/vlm/snapshot`, `/v1/stt`. The agent is the only
 caller. The node reaches **llama-server (Qwen3-VL-2B + mmproj)** and **whisper.cpp (base.en)** over loopback; clients never do.
 
 ## Run (dev PC, no models)
@@ -25,7 +25,7 @@ Production refuses a wildcard bind: `--host` / `http.host` must be the Tailscale
 | `scheduler.py` | one heavy job at a time, 4 waiting, STT first, deadlines include queue wait; admission before the body is read |
 | `schema.py` | BoundedSchema -> JSON schema for grammar-constrained decoding; strict output validation |
 | `sanitize.py` | ASCII allowlist, question cleaning, STT junk filter |
-| `backends.py` | `VlmBackend` / `SttBackend` / `DetectBackend` protocols + mocks. `real.py`: llama-server, whisper.cpp, ONNX YOLOv8n |
+| `backends.py` | `VlmBackend` / `SttBackend` protocols + mocks. `real.py`: llama-server, whisper.cpp |
 | `cache.py` | 30 s cache keyed by a hash, stores the answer only |
 
 ## Decisions worth knowing
@@ -41,7 +41,6 @@ Production refuses a wildcard bind: `--host` / `http.host` must be the Tailscale
 * **Question as data.** Control/format characters removed, `<` `>` replaced (a chat-template token can not be formed), placed only in the user turn behind a fixed label; the system prompt is constant.
 * Unknown routes answer 404 `{"error":"bad_request"}` only after authentication (outside the contract's operations; chosen because the error enum has no `not_found`).
 * `truncated` on `/v1/vlm/short` is also set when the node cut the text to 240 characters.
-* YOLO labels come from the fixed COCO table (spaces, e.g. `traffic light`); every label is re-checked against `^[A-Za-z0-9 _-]{1,32}$`.
 
 ## Deploy (pi-vision)
 
@@ -52,7 +51,7 @@ See `deploy/README.md` ("pi-vision"). Build: `tools\build-images.ps1 -Platform a
 ## Not verified here (needs the real Pi 4GB, real models, Docker)
 
 See the report in the session summary; in short: RAM with VLM + whisper + node loaded together, real llama-server/whisper.cpp
-request shapes and flags, ffmpeg decoding of real webm/m4a/aac, YOLO ONNX accuracy/latency, arm64 image build, all latencies `[est]`.
+request shapes and flags, ffmpeg decoding of real webm/m4a/aac, arm64 image build, all latencies `[est]`.
 
 
 ## Frame sources and `POST /v1/vlm/snapshot` (contract 1.1.0, additive)
@@ -63,7 +62,7 @@ max_tokens?, timeout_ms?}`: a source NAME only (`[A-Za-z0-9_-]{1,32}`, never a p
 (folder: images in name order, cycling; symlinks leaving the folder and files over 5 MiB are skipped), analyses it and drops it. The
 response has the analysis (`answer` or `text`+`truncated`, `frame_age_ms`, timings) and never the frame; snapshot answers are not
 cached. 404 `unknown_source`, 409 `source_offline` (no readable frame), 429 `queue_full` for a second snapshot of a source inside one
-second. The agent MUST check role and room scope before calling (like yolo-node snapshots). Tests: `tests/test_snapshot.py`.
+second. The agent MUST check role and room scope before calling. Tests: `tests/test_snapshot.py`.
 
 **Second caller (1.2.0).** `auth.snapshot_verifier_file` (optional) is the SHA-256 verifier of the presence node's own secret. It may
 only call `POST /v1/vlm/snapshot` with mode `yesno`; everything else is 401. It must differ from the agent's. Missing file: no such

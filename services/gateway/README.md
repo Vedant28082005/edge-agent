@@ -11,7 +11,7 @@ cd services\gateway
 py -3.12 -m venv .venv                         # local venv only
 .\.venv\Scripts\python -m pip install -r requirements-dev.txt
 
-.\.venv\Scripts\python -m gateway --mock       # fake hub/agent/vision/yolo in-process; demo logins printed once to stderr
+.\.venv\Scripts\python -m gateway --mock       # fake hub/agent/vision in-process; demo logins printed once to stderr
 .\.venv\Scripts\python -m pytest -q            # full suite incl. the real-hub integration (needs ..\edge-agent-s1 with its .venv)
 
 # Python 3.11 on emulated linux/arm64 (bookworm), pip --only-binary=:all:, incl. the unix-socket test and the real-hub run:

@@ -30,7 +30,6 @@ class Ctx:
     hub: HubClient
     agent: AgentClient
     vision: JsonClient
-    yolo: JsonClient
     media: MediaStore
     bc: Broadcaster
     confirm: Confirmations
@@ -74,7 +73,7 @@ class Ctx:
             t.cancel()
         await asyncio.gather(*self.tasks, return_exceptions=True)
         self.tasks = []
-        for c in (self.hub, self.agent, self.vision, self.yolo):
+        for c in (self.hub, self.agent, self.vision):
             await c.aclose()
 
 
@@ -96,7 +95,6 @@ def build_ctx(cfg: Config, *, transports: dict | None = None, hub_secret: str | 
     hub = HubClient(cfg.hub.url, secret, cfg.hub.timeout_s, tr.get("hub"))
     agent = AgentClient(cfg.agent.url, agent_secret, cfg.agent.timeout_s, tr.get("agent"))
     vision = JsonClient("vision-node", cfg.vision.url, cfg.vision.timeout_s, None, tr.get("vision"))
-    yolo = JsonClient("yolo-node", cfg.yolo.url, cfg.yolo.timeout_s, None, tr.get("yolo"))
     bc = Broadcaster(cfg.ws_queue)
     media = MediaStore(cfg.media_ttl_s, cfg.media_max_total_bytes, cfg.media_max_per_user, clock)
     actions = ActionLog(db)
@@ -106,5 +104,5 @@ def build_ctx(cfg: Config, *, transports: dict | None = None, hub_secret: str | 
     limiter_ = RateLimiter({k: tuple(v) for k, v in cfg.rate_limits.items()}, clock)
     tickets = WsTickets(cfg.ticket_ttl_s, clock)
     auto = Automations(db, hub, auth, bc, actions, cfg, clock)
-    return Ctx(cfg, db, auth, hub, agent, vision, yolo, media, bc, confirm, profiles, limiter_, tickets, actions, clock,
+    return Ctx(cfg, db, auth, hub, agent, vision, media, bc, confirm, profiles, limiter_, tickets, actions, clock,
                agent_push=agent_push, auto=auto)

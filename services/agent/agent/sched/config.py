@@ -10,12 +10,10 @@ from copy import deepcopy
 from dataclasses import dataclass, field, fields
 from urllib.parse import urlsplit
 
-# source -> (latency_ms, flag). Seeds from the owner's brief. YOLOv8n 94 ms and VLM yes/no 2.4 s are [measured]; the
+# source -> (latency_ms, flag). Seeds from the owner's brief. VLM yes/no 2.4 s is [measured]; the
 # VLM short-answer seed (5.5 s) is UNVERIFIED until the owner confirms it (kept as `est`); the LLM turn stays [est].
 DEFAULT_COSTS: dict[str, tuple[float, str]] = {
     "sensor": (5.0, "est"),                 # read_sensor through the hub: milliseconds
-    "yolo_jetson": (94.0, "measured"),      # YOLOv8n 94 ms [measured]
-    "yolo_pi": (94.0, "measured"),          # YOLOv8n 94 ms [measured]
     "vlm_yesno": (2400.0, "measured"),       # VLM yes/no 2.4 s [measured]
     "vlm_short": (5500.0, "est"),            # UNVERIFIED seed: do not report as measured until the owner confirms
     "vlm_json": (13500.0, "est"),           # bounded JSON, 12-15 s
@@ -24,15 +22,12 @@ DEFAULT_COSTS: dict[str, tuple[float, str]] = {
 
 
 # Perception nodes (sched/nodes.py). ALL DISABLED by default: perception is optional. `secret_file` is a path, never a secret;
-# one secret per node (vision-node-api.secret / yolo-node-api.secret), different from the hub secret and from each other.
+# one secret per node (vision-node-api.secret), different from the hub secret.
 # The contracts specify plain HTTP over Tailscale (WireGuard); an https `base_url` plus `ca_file` is also accepted.
 DEFAULT_NODES: dict[str, dict] = {
     "vision": {"enabled": False, "base_url": "http://pi-vision:8300",
-               "secret_file": "/etc/edge-agent/secrets/vision-node-api.secret", "timeout_s": 30.0, "ca_file": None, "min_conf": 0.25,
+               "secret_file": "/etc/edge-agent/secrets/vision-node-api.secret", "timeout_s": 30.0, "ca_file": None,
                "snapshot_sources": []},                 # [{"source_id": "hall", "room": "Hall"}]: node-owned frame sources (vision-node 1.1.0)
-    "yolo": {"enabled": False, "base_url": "http://jetson-yolo:8400",
-             "secret_file": "/etc/edge-agent/secrets/yolo-node-api.secret", "timeout_s": 10.0, "ca_file": None, "min_conf": 0.25,
-             "snapshot_sources": []},                 # [{"source_id": "cam0", "room": "Hall"}]: which room each camera watches
 }
 _SOURCE_ID = re.compile(r"[A-Za-z0-9_-]{1,32}")
 
@@ -57,8 +52,6 @@ def normalise_nodes(data: dict | None) -> dict:
             raise ValueError(f"sched.nodes.{name}: bad enabled or secret_file")
         if isinstance(n["timeout_s"], bool) or not isinstance(n["timeout_s"], (int, float)) or not 1 <= n["timeout_s"] <= 60:
             raise ValueError(f"sched.nodes.{name}.timeout_s must be 1..60")
-        if isinstance(n["min_conf"], bool) or not isinstance(n["min_conf"], (int, float)) or not 0.05 <= n["min_conf"] <= 1:
-            raise ValueError(f"sched.nodes.{name}.min_conf must be 0.05..1")
         if n["ca_file"] is not None and not isinstance(n["ca_file"], str):
             raise ValueError(f"sched.nodes.{name}.ca_file must be a path or null")
         for s in n.get("snapshot_sources", []):

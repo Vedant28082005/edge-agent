@@ -8,10 +8,10 @@ the rest is still a proposal. Nothing else is implemented except what is marked 
 ## 0. What exists today (read from the code)
 
 * The agent already has the vision client: `agent/sched/nodes.py` `VisionNodeClient` implements `PerceptionBackend` for the
-  node's `vlm_yesno`, `vlm_short`, `vlm_json` (and `yolo_pi`). It is **not an LLM tool**: the five runtime tools stay the only
+  node's `vlm_yesno`, `vlm_short`, `vlm_json`. It is **not an LLM tool**: the five runtime tools stay the only
   thing the model can call (CLAUDE.md rule 11). It is a routing rung in the scheduler (`sched/scheduler.py` `_perception`).
-* It runs **only when the chat turn carries an image** (inline `images`, from the gateway's `POST /images`) or, for `yolo_jetson`
-  only, when a configured camera `snapshot_sources` entry matches the caller's role and room. A guest never gets a snapshot.
+* It runs when the chat turn carries an image (inline `images`, from the gateway's `POST /images`) or, since the snapshot
+  operation, when a configured frame source matches the caller's role and room. A guest never gets a snapshot.
 * Failure handling exists and is tested: node off -> `unreachable`, slow -> `timeout`, queue full (429) -> busy (next rung, no
   breaker), bad auth / invalid response -> failure and a 30 s circuit breaker; `/health` polling every 30 s lets the router skip a
   down node. When every rung fails the turn falls through to the LLM and the answer gets the suffix "(I can't analyse images yet.)".
@@ -25,21 +25,18 @@ Three small pieces, each independent. None adds an LLM tool, a device, or a way 
 
 ### A. "What do you see?" and "is the X on?" (read-only vision turns)
 
-1. **Frames without an upload (snapshot).** Mirror what `yolo-node` already has (`/v1/detect/snapshot`, `snapshot_sources`
-   room -> camera, role and scope checks in `YoloNodeClient.snapshot_source`):
-   * node: one additive operation `POST /v1/vlm/snapshot` (JSON `{source_id, mode: yesno|short, question, ...}`) -> contract
-     `vision-node-internal.yaml` 1.0.0 -> **1.1.0** (bump version, samples, `contract-test.ps1`); the node owns the frame sources
-     (section 3) and never persists a frame. **Needs your approval: it is a contract change.**
-   * agent: `sched.nodes.vision.snapshot_sources: [{"source_id": "livingroom", "room": "Living room"}]`, same fail-closed rule as yolo:
-     admin/member only, the camera's room inside the caller's scope, a named room selects the camera, ambiguity means no snapshot.
-2. **Routing.** Questions classified as perception ("what do you see in the living room", "is anyone in the kitchen") pick a source from
-   the existing cost ladder: person/object-count questions prefer `yolo_jetson` (when it exists), then `vlm_yesno`; "what do you
-   see / describe" uses `vlm_short`. No new router logic beyond giving the VLM rungs a snapshot input.
+1. **Frames without an upload (snapshot).**
+   * node: `POST /v1/vlm/snapshot` (JSON `{source_id, mode: yesno|short, question, ...}`); the node owns the frame sources
+     (section 3) and never persists a frame.
+   * agent: `sched.nodes.vision.snapshot_sources: [{"source_id": "livingroom", "room": "Living room"}]`, fail closed: admin/member
+     only, the source's room inside the caller's scope, a named room selects the source, ambiguity means no snapshot.
+2. **Routing.** Questions classified as perception ("what do you see in the living room", "is anyone in the kitchen") pick a
+   source from the cost ladder: presence questions use `vlm_yesno`, "what do you see / describe" uses `vlm_short`.
 3. **"Is the <device> on?" verified by looking.** The hub state stays the source of truth (a sensor/state read, milliseconds). The
    visual check is *additional*: after the state read the agent asks `vlm_yesno` about the registry's **admin-set** device name
    and room (never device-supplied text), and the reply states both ("The hub says the lamp is on; the camera agrees.") or flags a
    mismatch. It is read-only: no `set_state`, so no confirmation or risk path is involved. A mismatch is only reported.
-4. **Roles.** Same as yolo snapshots: guests get no snapshot; members only in their rooms; uploads work for everyone who can chat.
+4. **Roles.** Guests get no snapshot; members only in their rooms; uploads work for everyone who can chat.
 
 ### B. Presence as a hub sensor (the automation trigger, no automation-contract change)
 
@@ -67,9 +64,8 @@ automations never touch `risk: confirm` endpoints. The hub already marks a senso
 ### D. Adding a camera later (one class, nothing else changes)
 
 The node's `FrameSource` interface (`async grab() -> bytes`) gets a second implementation: Pi camera via `rpicam-still -o -`
-(apt package, no pip wheel, nothing stored) or USB via OpenCV (`opencv-python-headless`, large: check the 1.7 GB free on the SD
-card first). Config maps `source_id -> kind`. Agent config and contract are untouched. The Jetson plugs in through the existing
-`yolo` node config (`snapshot_sources`, `/v1/detect/snapshot`); the router already prefers `yolo_jetson` for counts.
+(apt package, no pip wheel, nothing stored) or USB via OpenCV (`opencv-python-headless`, large: check the free space on the SD
+card first). Config maps `source_id -> kind`. Agent config and contract are untouched.
 
 ## 2. Latency on this hardware
 
@@ -80,11 +76,10 @@ card first). Config maps `source_id -> kind`. Agent config and contract are unto
 | `vlm_yesno` | 3.9 s (benchmark 2.3 s) | `[measured]` |
 | `vlm_short` | 5.5 s | `[measured]` |
 | `vlm_json` | 5.9 s (benchmark ~7 s) | `[measured]` |
-| `yolo_jetson` / `yolo_pi` detect | ~94 ms | owner brief, `[measured]` |
 | full LLM turn on the brain | 15-30 s | `[est]` |
 | network brain <-> vlmpi (Tailscale) | milliseconds | `[est]` |
 
-Chat answers: "what do you see" about 6 s; "is anyone in the kitchen" about 4 s (VLM) or ~0.2 s (Jetson YOLO); "is the lamp on"
+Chat answers: "what do you see" about 6 s; "is anyone in the kitchen" about 4 s; "is the lamp on"
 adds one yes/no (~4 s) to the instant state read. The presence sensor costs one yes/no every 60 s (~7% duty on the vlmpi CPU,
 `[est]`) and shares the single inference slot, so a chat question that arrives mid-analysis waits up to ~4 s.
 

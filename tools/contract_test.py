@@ -1,4 +1,4 @@
-"""Validate every contract sample against its JSON Schema (announce, state, cmd, ack, perception-event),
+"""Validate every contract sample against its JSON Schema (announce, state, cmd, ack),
 then check the OpenAPI file and the MCP tool list."""
 import json
 import sys
@@ -14,7 +14,6 @@ SUITES = {
     "state": ("state.schema.json", contracts / "samples" / "state"),
     "cmd": ("cmd.schema.json", contracts / "samples" / "cmd"),
     "ack": ("ack.schema.json", contracts / "samples" / "ack"),
-    "perception-event": ("perception-event.schema.json", contracts / "samples" / "perception-event"),
 }
 
 failures = 0
@@ -126,7 +125,7 @@ def run_component_suite(folder, comp, components):
 
 # gateway contract facts the dashboard relies on
 _gs = spec["components"]["schemas"]
-for _route in ("fast", "llm", "vision", "sensor", "yolo", "vlm"):
+for _route in ("fast", "llm", "vision", "sensor", "vlm"):
     if _route not in _gs["Route"]["enum"]:
         failures += 1
         print(f"FAIL gateway Route enum lacks {_route}")
@@ -424,9 +423,9 @@ for sc in scen["scenarios"]:
         failures += 1
         print(f"FAIL consume scenario: {sc['name']}: got {got}, want {want}")
 
-# --- perception node internal APIs (vision-node, yolo-node): mandatory auth except /health, closed untrusted output ----
+# --- perception node internal APIs (vision-node): mandatory auth except /health, closed untrusted output ----
 NODE_APIS = {}
-for _fname in ("vision-node-internal", "yolo-node-internal"):
+for _fname in ("vision-node-internal",):
     _spec = yaml.safe_load((contracts / "openapi" / f"{_fname}.yaml").read_text(encoding="utf-8"))
     NODE_APIS[_fname] = _spec
     try:
@@ -437,7 +436,7 @@ for _fname in ("vision-node-internal", "yolo-node-internal"):
         print(f"FAIL openapi/{_fname}.yaml: {str(e)[:120]}")
     _f2 = failures
     # vision-node 1.2.0 has one extra, narrow caller (presence): allowed on POST /v1/vlm/snapshot and nowhere else
-    _schemes = ["agentSecret"] if _fname != "vision-node-internal" else ["agentSecret", "presenceSecret"]
+    _schemes = ["agentSecret", "presenceSecret"]
     if sorted(_spec["components"]["securitySchemes"]) != _schemes or _spec.get("security") != [{"agentSecret": []}]:
         failures += 1
         print(f"FAIL {_fname}: exactly the schemes {_schemes} with agentSecret the default security")
@@ -467,11 +466,9 @@ for _fname in ("vision-node-internal", "yolo-node-internal"):
             if "admin" in path or "provision" in path or not path.startswith("/v1/"):
                 failures += 1
                 print(f"FAIL {_fname} {label}: no admin/provisioning operations; paths live under /v1/")
-            if method == "get" and path == "/v1/sources":
-                continue
             if method != "post":
                 failures += 1
-                print(f"FAIL {_fname} {label}: only POST inference operations (and read-only GET /v1/sources) are allowed")
+                print(f"FAIL {_fname} {label}: only POST inference operations are allowed")
     if _open != 1:
         failures += 1
         print(f"FAIL {_fname}: exactly one open operation (GET /health) expected, found {_open}")
@@ -498,19 +495,7 @@ for _fname in ("vision-node-internal", "yolo-node-internal"):
     if failures == _f2:
         print(f"ok   {_fname} auth mandatory except /health; schemas closed and bounded; no admin operation")
 
-_vis, _yol = NODE_APIS["vision-node-internal"], NODE_APIS["yolo-node-internal"]
-# the Pi fallback and the Jetson must return the same detection shape, and it must be the perception-event item
-for _c in ("DetectParams", "DetectResult", "Detection", "ImageRef", "TimeoutMs", "Latency"):
-    if _vis["components"]["schemas"][_c] != _yol["components"]["schemas"][_c]:
-        failures += 1
-        print(f"FAIL vision-node and yolo-node differ on {_c}")
-_evt_item = json.loads((contracts / "perception-event.schema.json").read_text(encoding="utf-8"))["properties"]["detections"]["items"]
-_det = _vis["components"]["schemas"]["Detection"]
-if _det["properties"]["label"]["pattern"] != _evt_item["properties"]["label"]["pattern"] or \
-        _det["properties"]["bbox"]["minItems"] != 4 or _det["required"] != _evt_item["required"]:
-    failures += 1
-    print("FAIL node Detection must match perception-event.schema.json detections[] (label pattern, bbox, required)")
-print("ok   node DetectResult identical across both nodes and aligned with perception-event")
+_vis = NODE_APIS["vision-node-internal"]
 # image bytes: upload only, never a URL or reference to fetch
 for _n, _s in NODE_APIS.items():
     _txt = json.dumps(_s)
@@ -524,11 +509,7 @@ for _folder, _comp, _api in [
     ("vision-json-params", "VlmJsonParams", _vis), ("vision-json-result", "VlmJsonResult", _vis),
     ("vision-stt-result", "SttResult", _vis), ("vision-health", "Health", _vis),
     ("vision-snapshot-params", "VlmSnapshotParams", _vis), ("vision-snapshot-result", "VlmSnapshotResult", _vis),
-    ("detect-params", "DetectParams", _vis), ("detect-params", "DetectParams", _yol),
-    ("detect-result", "DetectResult", _vis), ("detect-result", "DetectResult", _yol),
-    ("yolo-snapshot-params", "SnapshotParams", _yol), ("yolo-snapshot-result", "SnapshotResult", _yol),
-    ("yolo-sources", "Sources", _yol), ("yolo-health", "Health", _yol),
-    ("node-error", "Error", _vis), ("node-error", "Error", _yol),
+    ("node-error", "Error", _vis),
 ]:
     run_component_suite(_folder, _comp, _api["components"])
 

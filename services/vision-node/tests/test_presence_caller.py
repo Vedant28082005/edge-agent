@@ -45,7 +45,7 @@ async def test_presence_key_may_do_nothing_else(client):
     r = await client.post("/v1/vlm/snapshot", json={**YESNO, "mode": "short"}, headers=hdr(PRESENCE))
     assert r.status_code == 401 and r.json()["error"] == "unauthorized"
     files = {"params": (None, json.dumps({"question": "q?"}), "application/json"), "image": ("f", png(), "image/png")}
-    for path in ("/v1/vlm/yesno", "/v1/vlm/short", "/v1/vlm/json", "/v1/stt", "/v1/detect"):
+    for path in ("/v1/vlm/yesno", "/v1/vlm/short", "/v1/vlm/json", "/v1/stt"):
         r = await client.post(path, files=files, headers=hdr(PRESENCE))
         assert r.status_code == 401, path
     assert (await client.get("/v1/anything", headers=hdr(PRESENCE))).status_code == 401

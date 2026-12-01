@@ -52,7 +52,7 @@ async def _serve(ctx, cfg, app_pub, app_int) -> None:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="gateway")
     ap.add_argument("--config")
-    ap.add_argument("--mock", action="store_true", help="in-process fake hub/agent/vision/yolo; no upstream network")
+    ap.add_argument("--mock", action="store_true", help="in-process fake hub/agent/vision; no upstream network")
     ap.add_argument("--log-level", default="INFO")
     sub = ap.add_subparsers(dest="cmd")
     sub.add_parser("serve")

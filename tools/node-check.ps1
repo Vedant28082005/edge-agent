@@ -1,13 +1,13 @@
 <#
 .SYNOPSIS
   Reports free RAM, temperature, throttle status and disk for each node over ssh.
-  Usage: tools\node-check.ps1 [-Node brain,vision,jetson]
+  Usage: tools\node-check.ps1 [-Node brain,vision]
 .NOTES
-  Pi throttle status via `vcgencmd get_throttled` (0x0 = fine). The Jetson has no vcgencmd;
-  temperature comes from /sys/class/thermal and throttle is reported as n/a.
+  Pi throttle status via `vcgencmd get_throttled` (0x0 = fine); n/a where vcgencmd is missing.
+  Temperature comes from /sys/class/thermal.
   [measured] values come from the node at call time; thresholds follow the plan (MemAvailable >= 500 MB).
 #>
-param([ValidateSet('brain', 'vision', 'jetson')][string[]]$Node = @('brain', 'vision', 'jetson'))
+param([ValidateSet('brain', 'vision')][string[]]$Node = @('brain', 'vision'))
 $ErrorActionPreference = 'Stop'
 $nodes = Import-PowerShellDataFile (Join-Path $PSScriptRoot 'nodes.psd1')
 

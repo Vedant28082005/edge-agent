@@ -51,7 +51,7 @@ class Routed:
     say: str = ""
     text: str | None = None            # a complete answer (skips compose_final), e.g. a sensor reading or a denial
     note: str = ""                     # appended to whatever the reply is (what a group action left out)
-    sse_route: str = "fast"            # fast | sensor | yolo | vlm  (SSE `route` enum fast|llm|sensor|yolo|vlm; `vision` is legacy, never emitted)
+    sse_route: str = "fast"            # fast | sensor | vlm  (SSE `route` enum fast|llm|sensor|vlm; `vision` is legacy, never emitted)
 
 
 class Scheduler:
@@ -469,7 +469,7 @@ class Scheduler:
                 continue
             self.router.observe(src, ans.latency_ms or (time.monotonic() - t0) * 1000, ans.ok)
             if ans.ok and ans.text:
-                kind = src.split("_")[0]                                  # yolo | vlm
+                kind = src.split("_")[0]                                  # vlm
                 trace.route, trace.sse_route, trace.source = kind, kind, src
                 return Routed(text=ans.text, sse_route=kind)
             trace.fallbacks.append(src)
@@ -478,7 +478,7 @@ class Scheduler:
     def _snapshot_refs(self, ctx: ReqCtx, text: str) -> dict:
         """{router source: SnapshotRef} for the camera snapshots the backends allow THIS caller to take (role and room
         checked in each backend's `snapshot_source`), only when no image is attached. Each ref is bound to the backend that
-        built it (its `SNAPSHOT_SOURCES`): a yolo-node camera id is never handed to the vision node or the other way round.
+        built it (its `SNAPSHOT_SOURCES`): one node's source id is never handed to another.
         Guests never; a backend without the check, or any doubt, adds nothing (fail closed)."""
         if ctx.image_data or ctx.images > 0 or ctx.role == "guest" or ctx.trigger.guest:
             return {}

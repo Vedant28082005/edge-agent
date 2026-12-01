@@ -13,7 +13,6 @@ OPS = {
     "vision-yesno-params": ("/v1/vlm/yesno", "image", png),
     "vision-short-params": ("/v1/vlm/short", "image", jpeg),
     "vision-json-params": ("/v1/vlm/json", "image", webp),
-    "detect-params": ("/v1/detect", "image", png),
 }
 
 
@@ -32,7 +31,7 @@ async def test_valid_param_samples_are_accepted_and_result_conforms(env, contrac
     r = await env.post(path, json.loads(f.read_text()), build(), part)
     assert r.status_code == 200, r.text
     result = {"/v1/vlm/yesno": "VlmYesNoResult", "/v1/vlm/short": "VlmShortResult",
-              "/v1/vlm/json": "VlmJsonResult", "/v1/detect": "DetectResult"}[path]
+              "/v1/vlm/json": "VlmJsonResult"}[path]
     errs = list(contract.validator(result).iter_errors(r.json()))
     assert not errs, errs
 
@@ -64,7 +63,7 @@ async def test_health_open_and_conforms(env, contract):
     body = r.json()
     assert not list(contract.validator("Health").iter_errors(body))
     assert body["contract_version"] == contract.version and body["service"] == "vision-node" and body["mock"] is True
-    assert {m["name"] for m in body["models"]} == {"qwen3-vl-2b-q4", "whisper-base.en", "yolov8n"}
+    assert {m["name"] for m in body["models"]} == {"qwen3-vl-2b-q4", "whisper-base.en"}
     assert body["ok"] is True and body["busy"] is False and body["queue_depth"] == 0
 
 
@@ -72,7 +71,7 @@ async def test_health_open_and_conforms(env, contract):
 async def test_health_not_ok_when_model_missing_or_memory_low(env):
     env.backends.stt.is_loaded = False
     h = (await env.client.get("/health")).json()
-    assert h["ok"] is False and [m["loaded"] for m in h["models"]] == [True, False, True]
+    assert h["ok"] is False and [m["loaded"] for m in h["models"]] == [True, False]
     env.backends.stt.is_loaded = True
     env.sys.mem = 399.0
     assert (await env.client.get("/health")).json()["ok"] is False
@@ -108,17 +107,6 @@ async def test_json_op_returns_schema_valid_data(env):
     r = await env.post("/v1/vlm/json", {"question": "q", "schema": schema, "max_tokens": 64, "timeout_ms": 5000}, png())
     assert r.status_code == 200
     assert set(r.json()["data"]) <= set(schema["properties"])
-
-
-@pytest.mark.anyio
-async def test_detect_shape(env):
-    r = await env.post("/v1/detect", {"min_conf": 0.5}, png(100, 80))
-    body = r.json()
-    assert body["image_width"] == 100 and body["image_height"] == 80 and body["model"] == "yolov8n"
-    confs = [d["conf"] for d in body["detections"]]
-    assert confs == sorted(confs, reverse=True) and len(confs) == 2
-    r = await env.post("/v1/detect", {"min_conf": 0.8, "max_detections": 1}, png(100, 80))
-    assert [d["label"] for d in r.json()["detections"]] == ["cup"]
 
 
 @pytest.mark.anyio

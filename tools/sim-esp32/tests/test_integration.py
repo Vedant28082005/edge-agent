@@ -247,7 +247,7 @@ def test_acl_node_may_use_own_topics_and_is_denied_on_another_nodes(hub):
         own = c.publish(f"home/v1/nodes/{a}/state", json.dumps({"probe": "own"}), qos=1)
         foreign = c.publish(f"home/v1/nodes/{other}/state", json.dumps({"probe": "foreign"}), qos=1)
         foreign_cmd = c.publish(f"home/v1/nodes/{other}/cmd", json.dumps({"probe": "forged-cmd"}), qos=1)
-        perception = c.publish("home/v1/perception/jetson-yolo/events", json.dumps({"probe": "perc"}), qos=1)
+        perception = c.publish("home/v1/services/probe/health", json.dumps({"probe": "svc"}), qos=1)
         for info in (own, foreign, foreign_cmd, perception):
             info.wait_for_publish(5)
         want = {("pub", i.mid) for i in (own, foreign, foreign_cmd, perception)}

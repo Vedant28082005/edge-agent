@@ -28,7 +28,6 @@ class Config:
     hub: Upstream = field(default_factory=lambda: Upstream("http://127.0.0.1:8100"))
     agent: Upstream = field(default_factory=lambda: Upstream("http://127.0.0.1:8200", 30.0))
     vision: Upstream = field(default_factory=lambda: Upstream("http://pi-vision:8300", 30.0))
-    yolo: Upstream = field(default_factory=lambda: Upstream("http://jetson:8400", 3.0))
     hub_secret_file: str = "/etc/edge-agent/secrets/gateway.secret"
     agent_secret_file: str = "/etc/edge-agent/secrets/agent-api.secret"     # gateway -> agent (agent-internal.yaml)
     verifier_dir: str = "/etc/edge-agent/secrets/verifiers"   # <service>.sha256 (device-hub.sha256)

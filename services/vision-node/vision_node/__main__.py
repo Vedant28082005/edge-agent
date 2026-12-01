@@ -1,4 +1,4 @@
-"""CLI:  python -m vision_node --config vision-node.json        (real: llama-server + whisper.cpp on loopback, ONNX YOLO)
+"""CLI:  python -m vision_node --config vision-node.json        (real: llama-server + whisper.cpp on loopback)
         python -m vision_node --mock --insecure-no-auth          (deterministic fake models, no network except 127.0.0.1)
 """
 from __future__ import annotations
@@ -62,19 +62,15 @@ def main(argv: list[str] | None = None) -> int:
         be = mock_backends()
         if not cfg.whisper_enabled:                  # the mock honours the same switches as the real node (VLM-only runs)
             be.stt = DisabledBackend(cfg.whisper_model_name)
-        if not cfg.yolo_enabled:
-            be.detect = DisabledBackend(cfg.yolo_model_name)
         app = create_app(cfg, be, contract=contract, auth=auth, sysinfo=MockSysInfo(), mock=True,
                          snapshot_auth=snapshot_auth)
         log.info("MOCK mode: deterministic fake models")
     else:
         from .backends import Backends, DisabledBackend
-        from .real import LlamaVlm, OnnxYolo, WhisperStt
+        from .real import LlamaVlm, WhisperStt
         be = Backends(LlamaVlm(cfg.llama_url, cfg.llama_model_name, cfg.vlm_max_side),
                       WhisperStt(cfg.whisper_url, cfg.whisper_model_name) if cfg.whisper_enabled
-                      else DisabledBackend(cfg.whisper_model_name),
-                      OnnxYolo(cfg.yolo_model_path, cfg.yolo_model_name) if cfg.yolo_enabled
-                      else DisabledBackend(cfg.yolo_model_name))
+                      else DisabledBackend(cfg.whisper_model_name))
         app = create_app(cfg, be, contract=contract, auth=auth, snapshot_auth=snapshot_auth)
 
     import uvicorn

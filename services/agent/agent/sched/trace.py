@@ -15,9 +15,9 @@ MAX_TRACE_CALLS = 8
 @dataclass
 class TurnTrace:
     req_id: str
-    route: str = "llm"                       # fast | sensor | yolo | vlm | llm | denied  (the SSE `route` is fast|llm|sensor|yolo|vlm)
+    route: str = "llm"                       # fast | sensor | vlm | llm | denied  (the SSE `route` is fast|llm|sensor|vlm)
     sse_route: str = "llm"
-    source: str = ""                         # cost-table source that answered: sensor | yolo_pi | ... | llm | fast_path
+    source: str = ""                         # cost-table source that answered: sensor | vlm_yesno | ... | llm | fast_path
     candidates: list = field(default_factory=list)   # fast: [(endpoint|scene, score)]; router: [{source, cost_ms, flag, available, reason}]
     fast_reason: str = ""                    # why the fast path matched / fell through
     confidence: float = 0.0

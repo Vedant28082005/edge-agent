@@ -70,28 +70,28 @@ async def test_one_heavy_job_at_a_time(env):
 
 
 @pytest.mark.anyio
-async def test_stt_has_priority_over_waiting_vlm_and_detect(env):
+async def test_stt_has_priority_over_waiting_vlm(env):
     order = []
     gate = env.backends.vlm.gate = asyncio.Event()
-    orig_stt, orig_det = env.backends.stt.transcribe, env.backends.detect.detect
+    orig_stt, orig_yn = env.backends.stt.transcribe, env.backends.vlm.yesno
 
     async def stt(w):
         order.append("stt")
         return await orig_stt(w)
 
-    async def det(*a):
-        order.append("detect")
-        return await orig_det(*a)
-    env.backends.stt.transcribe, env.backends.detect.detect = stt, det
+    async def yn(*a, **kw):
+        order.append("vlm")
+        return await orig_yn(*a, **kw)
+    env.backends.stt.transcribe, env.backends.vlm.yesno = stt, yn
     first = spawn(env.post("/v1/vlm/short", Q, png()))
     await until(lambda: env.vision.sched.busy)
-    d = spawn(env.post("/v1/detect", {}, png()))
+    d = spawn(env.post("/v1/vlm/yesno", Q, png()))
     await until(lambda: env.vision.sched.depth == 1)
     s = spawn(env.post("/v1/stt", {}, wav(), "audio"))
     await until(lambda: env.vision.sched.depth == 2)
     gate.set()
     assert all(r.status_code == 200 for r in await asyncio.gather(first, d, s))
-    assert order == ["stt", "detect"]
+    assert order == ["stt", "vlm"]
 
 
 @pytest.mark.anyio

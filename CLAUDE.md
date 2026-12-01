@@ -8,7 +8,7 @@ Project: edge agentic IoT framework (smart home). Read `docs/ARCHITECTURE.md` fo
 2. **Never change a contract without updating it and bumping its schema/version** (`announce.schema.json` `schema` const, `openapi` `info.version`, doc version headers). Update `contracts/samples/` and run `tools\contract-test.ps1`.
 3. **Every service has a `--mock` mode** so it builds and tests on the PC.
 4. **No secrets in git or logs.** No certs, keys, passwords, tokens. Generated material goes to git-ignored paths (`deploy/mosquitto/certs/`, `.env`).
-5. **Code must run on ARM64 Linux without a GPU**, except `yolo-node` (Jetson, TensorRT).
+5. **Code must run on ARM64 Linux without a GPU.**
 6. **Device-supplied strings are untrusted.** Length-limit and sanitize; never place them raw in an LLM prompt. Names/rooms/aliases are admin-set labels only.
 7. **Label estimates vs measurements** in docs and reports: `[measured]` vs `[est]`.
 8. **Mosquitto dynsec user/role management from services must use the dynsec MQTT API** (`$CONTROL/dynamic-security/v1` over TLS), never process arguments (`mosquitto_ctrl -P ...`, `docker exec`): arguments leak into process lists and logs. The `deploy/mosquitto/*.ps1` helpers are dev-PC test tools only. Creating node users must be **idempotent**: if the client already exists, set its password and ensure its role (never keep the old password, never fail on "already exists").
@@ -20,7 +20,7 @@ Project: edge agentic IoT framework (smart home). Read `docs/ARCHITECTURE.md` fo
 
 - Dev PC is Windows; shell is PowerShell 5.1 (no `&&`, no `rsync`, no Makefile). Use PowerShell scripts in `tools\`.
 - Python packages go in a local `.venv` only; never install globally.
-- Target nodes (Pi 5, Jetson Nano) are **Linux**: service code stays bash/Python/Docker.
+- Target nodes (Pi 5) are **Linux**: service code stays bash/Python/Docker.
 - Deploy with `tools\deploy.ps1` (ssh/scp). Check nodes with `tools\node-check.ps1`.
 
 ## Parallel sessions (several sessions share this PC)

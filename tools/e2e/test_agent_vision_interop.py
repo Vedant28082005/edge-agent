@@ -58,7 +58,7 @@ def node(tmp_path):
     (tmp_path / "secret").write_text(SECRET + "\n")                     # the agent strips the newline
     cfg = {"node": "vlmpi", "http": {"host": "127.0.0.1", "port": port},
            "auth": {"verifier_file": str(tmp_path / "agent.sha256")}, "contracts_dir": str(ROOT / "contracts"),
-           "whisper": {"enabled": False}, "yolo": {"enabled": False}, "limits": {"vlm_max_side": 224},
+           "whisper": {"enabled": False}, "limits": {"vlm_max_side": 224},
            "sources": {"livingroom": {"kind": "folder", "path": str(frames)},
                        "empty": {"kind": "folder", "path": str(tmp_path / "frames" / "empty")}}}
     (tmp_path / "node.json").write_text(json.dumps(cfg))
@@ -116,18 +116,6 @@ def test_yesno_short_json_roundtrip(node):
         assert a.ok and a.text and not a.busy, a.reason
 
 
-def test_disabled_yolo_fallback_fails_fast_with_a_fixed_reason(node):
-    async def go():
-        c = client(node)
-        try:
-            return await c.answer("yolo_pi", "is anyone there?", [IMG])
-        finally:
-            await c.aclose()
-    t0 = time.monotonic()
-    a = asyncio.run(go())
-    assert not a.ok and a.reason == "vision_unavailable" and time.monotonic() - t0 < 3
-
-
 def test_wrong_secret_is_unauthorized_not_a_hang(node):
     async def go():
         c = client(node, secret="wrong-" + "x" * 16)  # scan-ok: test fixture
@@ -171,7 +159,7 @@ def test_snapshot_roundtrip_against_the_real_node(node):
         finally:
             await c.aclose()
     health, ref, yn, sh, busy, version = asyncio.run(go())
-    assert health[0] and version == (1, 2, 0) and ref == SnapshotRef("livingroom")
+    assert health[0] and version == (2, 0, 0) and ref == SnapshotRef("livingroom")
     assert yn.ok and yn.text in ("Yes.", "No.", "I'm not sure.")
     assert sh.ok and sh.text.startswith("The camera view (unverified description): ")
     assert not busy.ok and busy.busy and busy.reason == "queue_full"          # neutral: rate limit is not a node failure

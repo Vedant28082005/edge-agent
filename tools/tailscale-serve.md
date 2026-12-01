@@ -30,8 +30,8 @@ WebSockets (`/ws`) and SSE (`/chat`) pass through `tailscale serve`. `/ws` authe
 * Give `tag:edge-brain` **no** `dst` rules for 8883, 8100, 8200 or 8000: boards reach mosquitto on 8883 over the **LAN** (their
   provisioning bundle holds the Pi's LAN IP), not over the tailnet.
 * ssh to the Pi only from the admin PC: `{"action": "accept", "src": ["<your user>"], "dst": ["tag:edge-brain:22"]}`; or use Tailscale SSH with `check` mode.
-* pi-vision and jetson-yolo stay reachable from the brain for the gateway's vision/yolo upstreams (`pi-vision:8300`, `jetson-yolo:8400`):
-  `{"action": "accept", "src": ["tag:edge-brain"], "dst": ["tag:edge-vision:8300", "tag:edge-yolo:8400"]}`.
+* pi-vision stays reachable from the brain for the gateway's vision upstream (`pi-vision:8300`):
+  `{"action": "accept", "src": ["tag:edge-brain"], "dst": ["tag:edge-vision:8300"]}`.
 * The gateway sees every tailnet client as the container bridge address (the connection comes through the proxy), so its
   per-IP login limit (20 failures per 15 min) is shared by all users; the per-user+IP limit (5) is not. Fine for a household. Known limitation; a future gateway `trusted_proxies` setting (trust the proxy's forwarded client IP) would fix it.
 

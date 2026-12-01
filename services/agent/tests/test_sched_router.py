@@ -21,7 +21,7 @@ class FakeBackend:
         return BackendAnswer(True, "yes", 90.0)
 
 
-ALL_VISION = ("yolo_jetson", "yolo_pi", "vlm_yesno", "vlm_short", "vlm_json")
+ALL_VISION = ("vlm_yesno", "vlm_short", "vlm_json")
 
 
 def router(*sources, **cfg):
@@ -66,25 +66,25 @@ def test_two_temperature_sensors_without_a_room_is_ambiguous():
 
 
 def test_sensor_is_cheapest_and_the_llm_is_the_last_rung():
-    d = router("yolo_pi", "vlm_yesno").route("what is the temperature in the bedroom", registry(), has_image=True)
+    d = router("vlm_yesno").route("what is the temperature in the bedroom", registry(), has_image=True)
     assert d.chosen == "sensor" and d.ladder == ["sensor", "llm"] and d.sensor == ("ep_b0000003", "temperature")
 
 
-def test_presence_prefers_yolo_then_climbs_the_ladder():
+def test_presence_tries_the_cheapest_vlm_form_then_climbs_the_ladder():
     d = router(*ALL_VISION).route("is there a person in the driveway?", registry(), has_image=True)
-    assert d.chosen == "yolo_jetson"
-    assert d.ladder == ["yolo_jetson", "yolo_pi", "vlm_yesno", "vlm_short", "llm"]
+    assert d.chosen == "vlm_yesno"
+    assert d.ladder == ["vlm_yesno", "vlm_short", "llm"]
     assert [c.cost_ms for c in d.candidates] == sorted(c.cost_ms for c in d.candidates)
     flags = {c.source: c.flag for c in d.candidates}
-    assert flags["vlm_short"] == "est" and flags["llm"] == "est" and flags["yolo_pi"] == "measured"   # seeds: see DEFAULT_COSTS
+    assert flags["vlm_short"] == "est" and flags["llm"] == "est" and flags["vlm_yesno"] == "measured"   # seeds: see DEFAULT_COSTS
 
 
-def test_jetson_down_falls_back_to_the_pi():
+def test_a_down_node_is_skipped():
     r = router(*ALL_VISION)
-    r.avail.update_health("jetson-yolo", up=False)
+    r.avail.update_health("pi-vision", up=False)
     d = r.route("is there a person in the driveway?", registry(), has_image=True)
-    assert d.chosen == "yolo_pi"
-    assert next(c for c in d.candidates if c.source == "yolo_jetson").reason == "node_down"
+    assert d.chosen == "llm"
+    assert next(c for c in d.candidates if c.source == "vlm_yesno").reason == "node_down"
 
 
 def test_vlm_is_rejected_below_400_mb():
@@ -121,15 +121,15 @@ def test_guest_sensor_route_is_limited_to_the_scoped_registry():
 
 def test_failure_trips_the_breaker_and_recovery_clears_it():
     t = [0.0]
-    r = router("yolo_jetson", "yolo_pi")
+    r = router("vlm_yesno", "vlm_short")
     r.avail.clock = lambda: t[0]
-    r.observe("yolo_jetson", 0, ok=False)
-    assert r.route("is anyone at the door", registry(), has_image=True).chosen == "yolo_pi"
+    r.observe("vlm_yesno", 0, ok=False)
+    assert r.route("is anyone at the door", registry(), has_image=True).chosen == "vlm_short"
     t[0] += SchedConfig().breaker_s + 1
-    assert r.route("is anyone at the door", registry(), has_image=True).chosen == "yolo_jetson"
-    r.observe("yolo_jetson", 0, ok=False)
-    r.observe("yolo_jetson", 80, ok=True)                               # a success closes the breaker at once
-    assert r.route("is anyone at the door", registry(), has_image=True).chosen == "yolo_jetson"
+    assert r.route("is anyone at the door", registry(), has_image=True).chosen == "vlm_yesno"
+    r.observe("vlm_yesno", 0, ok=False)
+    r.observe("vlm_yesno", 80, ok=True)                                 # a success closes the breaker at once
+    assert r.route("is anyone at the door", registry(), has_image=True).chosen == "vlm_yesno"
 
 
 def test_ewma_updates_and_can_reorder_the_ladder():
@@ -140,23 +140,21 @@ def test_ewma_updates_and_can_reorder_the_ladder():
     assert r.costs.ms["vlm_yesno"] == 1000.0 and r.costs.flag["vlm_yesno"] == "measured"      # first observation replaces the seed
     r.observe("vlm_yesno", 2000, ok=True)
     assert r.costs.ms["vlm_yesno"] == 1500.0                                                   # then EWMA, alpha 0.5
-    for _ in range(6):                                                                           # YOLO turns out to be slow here
-        r.observe("yolo_jetson", 9000, ok=True)
-        r.observe("yolo_pi", 8000, ok=True)
+    for _ in range(6):                                                                         # yes/no turns out to be slow here
+        r.observe("vlm_yesno", 9000, ok=True)
     d = r.route("is there a person in the driveway?", registry(), has_image=True)
-    assert d.chosen == "vlm_yesno"                                                              # cheaper than both YOLOs now
-    assert d.ladder.index("vlm_yesno") < d.ladder.index("yolo_pi") < d.ladder.index("yolo_jetson") or d.chosen == "vlm_yesno"
+    assert d.chosen == "vlm_short" and d.ladder == ["vlm_short", "vlm_yesno", "llm"]
 
 
 def test_cost_table_seed_and_config_override():
-    assert DEFAULT_COSTS["yolo_pi"][0] == 94.0 and DEFAULT_COSTS["vlm_yesno"][0] == 2400.0
+    assert DEFAULT_COSTS["vlm_yesno"][0] == 2400.0
     assert 12000 <= DEFAULT_COSTS["vlm_json"][0] <= 15000 and 15000 <= DEFAULT_COSTS["llm"][0] <= 30000
     measured = {k for k, (_, flag) in DEFAULT_COSTS.items() if flag == "measured"}
-    assert measured == {"yolo_pi", "yolo_jetson", "vlm_yesno"}          # vlm_short (unverified), vlm_json, llm, sensor stay [est]
-    cfg = SchedConfig.from_dict({"costs": {"yolo_pi": [50, "measured"], "llm": [20000, "est"]}})
+    assert measured == {"vlm_yesno"}                                    # vlm_short (unverified), vlm_json, llm, sensor stay [est]
+    cfg = SchedConfig.from_dict({"costs": {"vlm_short": [50, "measured"], "llm": [20000, "est"]}})
     r = CostRouter(cfg)
-    assert r.costs.ms["yolo_pi"] == 50.0 and r.costs.flag["yolo_pi"] == "measured"
+    assert r.costs.ms["vlm_short"] == 50.0 and r.costs.flag["vlm_short"] == "measured"
     with pytest.raises(ValueError):
-        SchedConfig.from_dict({"costs": {"yolo_pi": [50, "guess"]}})
+        SchedConfig.from_dict({"costs": {"vlm_short": [50, "guess"]}})
     with pytest.raises(ValueError):
         SchedConfig.from_dict({"nonsense": 1})

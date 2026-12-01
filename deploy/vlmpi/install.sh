@@ -98,7 +98,7 @@ from vision_node.config import load_config
 from vision_node.contract import Contract
 c = load_config(os.path.expanduser("~/edge-vision/config/vision-node.json")).validate(mock=False)
 Contract(c.contracts_dir)
-print("config + contract OK:", c.host, c.port, "whisper", c.whisper_enabled, "yolo", c.yolo_enabled, "vlm_max_side", c.vlm_max_side)
+print("config + contract OK:", c.host, c.port, "whisper", c.whisper_enabled, "vlm_max_side", c.vlm_max_side)
 PY
 )
 

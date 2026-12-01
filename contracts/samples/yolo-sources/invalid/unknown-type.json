@@ -1,9 +1,0 @@
-{
-  "sources": [
-    {
-      "source_id": "cam0",
-      "type": "magic",
-      "online": true
-    }
-  ]
-}

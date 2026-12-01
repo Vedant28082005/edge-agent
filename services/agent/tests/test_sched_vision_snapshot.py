@@ -1,12 +1,12 @@
 """Camera-free perception from the chat: "what do you see in <room>?" / "is anyone in <room>?" answered from a frame source the
-vision node owns (vision-node 1.1.0 POST /v1/vlm/snapshot), with the same role and room rules as yolo snapshots, and a 1.0.0
+vision node owns (vision-node 1.1.0 POST /v1/vlm/snapshot), with fail-closed role and room rules, and a 1.0.0
 vision node still served (no snapshot, uploads unchanged)."""
 from __future__ import annotations
 
 import json
 
 import pytest
-from test_sched_nodes import (IMG, SECRET, YSECRET, ctx_for, make_sched, run, sample, vclient, vnode, yclient, ynode)  # noqa: F401
+from test_sched_nodes import (IMG, SECRET, ctx_for, make_sched, run, sample, vclient, vnode)  # noqa: F401
 
 from agent.sched import nodes as N
 from agent.sched.config import normalise_nodes
@@ -172,26 +172,6 @@ async def test_node_down_or_slow_degrades_without_hanging(vnode):
     dead = N.VisionNodeClient("http://127.0.0.1:1", SECRET, 1.0, snapshot_sources=LIVING)
     r, _ = await run(make_sched(dead), ctx_for(text="what do you see in the living room?", scope=LIVING_SCOPE))
     assert r is None
-
-
-# ---------------------------------------------------------------------------------------------------- two nodes
-async def test_yolo_and_vision_cameras_are_never_mixed_up(vnode, ynode):
-    ynode.reply("/v1/detect/snapshot", {"error": "source_offline", "message": "x"}, status=409)
-    vnode.reply("/v1/vlm/snapshot", snap_yesno(source="livingroom-vlm"))
-    y = yclient(ynode, snapshot_sources=[{"source_id": "cam0", "room": "Living room"}])
-    v = vsnap(vnode, snapshot_sources=[{"source_id": "livingroom-vlm", "room": "Living room"}])
-    r, tr = await run(make_sched(y, v), ctx_for(text="is anyone in the living room?", scope=LIVING_SCOPE))
-    assert r.text == "Yes." and tr.source == "vlm_yesno"
-    assert json.loads(ynode.calls[0]["body"])["source_id"] == "cam0"
-    assert json.loads(vnode.calls[0]["body"])["source_id"] == "livingroom-vlm"
-
-
-async def test_yolo_is_preferred_when_it_has_the_camera(vnode, ynode):
-    ynode.reply("/v1/detect/snapshot", sample("yolo-snapshot-result", "valid", "basic"))
-    y = yclient(ynode, snapshot_sources=[{"source_id": "cam0", "room": "Living room"}])
-    v = vsnap(vnode, snapshot_sources=[{"source_id": "livingroom-vlm", "room": "Living room"}])
-    r, tr = await run(make_sched(y, v), ctx_for(text="is anyone in the living room?", scope=LIVING_SCOPE))
-    assert tr.source == "yolo_jetson" and vnode.calls == []
 
 
 # ---------------------------------------------------------------------------------------------------- config

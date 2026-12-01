@@ -497,7 +497,7 @@ export interface paths {
         };
         /**
          * @description WebSocket upgrade. The server pushes JSON messages `{type, ...}` filtered by the caller's role and rooms.
-         *     Types: `state`, `perception`, `scenes_changed`, `registry_changed`, `notification`, `automation_notification`, `automations_changed`, `async_result` (late VLM answer) and the
+         *     Types: `state`, `scenes_changed`, `registry_changed`, `notification`, `automation_notification`, `automations_changed`, `async_result` (late VLM answer) and the
          *     confirmation and settle messages below. Settle events are **their own types and are NOT generic notifications**.
          *     `registry_changed` is also sent (2.14.0) when a node goes online or offline, listing that node's endpoints, because their
          *     `online` flag in `GET /devices` changed: clients refetch. A sensor of an offline endpoint has no current value and must be
@@ -940,7 +940,7 @@ export interface components {
             id: number;
             /** @description Unix seconds the action was requested */
             ts: number;
-            /** @description Requesting user id; `household` for non-user triggers (automations, perception) */
+            /** @description Requesting user id; `household` for non-user triggers (automations) */
             user_id: string;
             /** @description Who caused the action. An automation is always logged as `automation:<rule_id>` (never a bare `automation`); `user_id` is then `household`. */
             source: string;
@@ -1031,12 +1031,12 @@ export interface components {
         };
         /**
          * @description Scheduler route that produced a reply (ARCHITECTURE 5). `fast` rule/grammar path, `llm` tool-calling loop,
-         *     `sensor` direct `read_sensor`, `yolo` person/object presence, `vlm` VLM question, `vision` legacy umbrella for
-         *     a vision answer that does not say which model (kept for compatibility; new code emits `yolo` / `vlm`).
+         *     `sensor` direct `read_sensor`, `vlm` VLM question, `vision` legacy umbrella for
+         *     a vision answer that does not say which model (kept for compatibility; new code emits `vlm`).
          *     Clients MUST treat an unknown value as an opaque label, so a later route is not breaking.
          * @enum {string}
          */
-        Route: "fast" | "llm" | "vision" | "sensor" | "yolo" | "vlm";
+        Route: "fast" | "llm" | "vision" | "sensor" | "vlm";
         /** @description One WebSocket message. Discriminator `type`. Messages are exactly these shapes (no extra properties); adding a type or field is a contract change. */
         WsMessage: {
             /** @constant */
@@ -1046,13 +1046,6 @@ export interface components {
                 [key: string]: components["schemas"]["Scalar"];
             };
             ts: number;
-        } | {
-            /** @constant */
-            type: "perception";
-            /** @description A perception event (perception-event.schema.json) */
-            event: {
-                [key: string]: unknown;
-            };
         } | {
             /** @constant */
             type: "scenes_changed";

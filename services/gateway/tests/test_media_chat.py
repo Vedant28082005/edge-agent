@@ -164,16 +164,15 @@ def test_voice_limits_and_vision_failure(gw):
 # ------------------------------------------------------------------ health, memory
 def test_health_aggregates_with_partial_results(gw):
     rows = {n["name"]: n for n in gw.pub.get("/system/health", headers=gw.h("guest")).json()["nodes"]}
-    assert set(rows) == {"gateway", "device-hub", "agent", "vision-node", "yolo-node"} and all(r["up"] for r in rows.values())
+    assert set(rows) == {"gateway", "device-hub", "agent", "vision-node"} and all(r["up"] for r in rows.values())
     assert any(c["path"] == "/v1/health" and c["secret_ok"] for c in gw.m.agent.calls)
-    assert rows["vision-node"]["mem_available_mb"] == 1500 and rows["vision-node"]["temp_c"] == 51.5 and rows["yolo-node"]["queue_depth"] == 1
+    assert rows["vision-node"]["mem_available_mb"] == 1500 and rows["vision-node"]["temp_c"] == 51.5
 
     def timeout(request):
         raise httpx.ReadTimeout("slow")
-    gw.ctx.yolo = JsonClient("yolo-node", "http://yolo", 1.0, None, httpx.MockTransport(timeout))
-    gw.m.vision.fail = True
+    gw.ctx.vision = JsonClient("vision-node", "http://vision", 1.0, None, httpx.MockTransport(timeout))
     rows = {n["name"]: n for n in gw.pub.get("/system/health", headers=gw.h("member")).json()["nodes"]}
-    assert rows["yolo-node"] == {"name": "yolo-node", "up": False} and rows["device-hub"]["up"] and rows["agent"]["up"]
+    assert rows["vision-node"] == {"name": "vision-node", "up": False} and rows["device-hub"]["up"] and rows["agent"]["up"]
 
 
 @pytest.mark.parametrize("role,expect", [("member", {"m1": "likes tea"}), ("admin", {"m1": "likes tea"})])

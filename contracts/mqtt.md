@@ -1,4 +1,4 @@
-# MQTT contract (v6)
+# MQTT contract (v7)
 
 Broker: Mosquitto on `pi-brain`, **TLS on 8883** (1883 disabled), dynamic-security plugin, anonymous access off. Prefix for all topics: `home/v1/`. Payloads: JSON, UTF-8, max 16 KiB.
 
@@ -10,7 +10,7 @@ Broker: Mosquitto on `pi-brain`, **TLS on 8883** (1883 disabled), dynamic-securi
 
 ## Topics
 
-`{id}` = node_id (`esp32-<12 hex>`); `{node}` = a perception node name (e.g. `jetson-yolo`); `{name}` = a service name.
+`{id}` = node_id (`esp32-<12 hex>`); `{name}` = a service name.
 
 | Topic (after `home/v1/`) | Direction | QoS | Retain | Purpose |
 |---|---|---|---|---|
@@ -20,14 +20,13 @@ Broker: Mosquitto on `pi-brain`, **TLS on 8883** (1883 disabled), dynamic-securi
 | `nodes/{id}/cmd` | hub→node | 1 | no | Command |
 | `nodes/{id}/ack` | node→hub | 1 | no | Command result |
 | `nodes/{id}/ota` | reserved | | | **Not implemented** (D8). Nobody publishes or subscribes. |
-| `perception/{node}/events` | node→agent | 1 | no | Detection/change events |
 | `services/{name}/health` | service→hub | 0 | yes | CPU, MemAvailable, temp, queue depth |
 
 No other topics exist. There are no `devices/` topics.
 
 ## Payloads
 
-JSON Schemas: `announce.schema.json`, `state.schema.json`, `cmd.schema.json`, `ack.schema.json`, `perception-event.schema.json` (samples in `samples/`, checked by `tools\contract-test.ps1`). The prose below is explanatory; the schemas are normative.
+JSON Schemas: `announce.schema.json`, `state.schema.json`, `cmd.schema.json`, `ack.schema.json` (samples in `samples/`, checked by `tools\contract-test.ps1`). The prose below is explanatory; the schemas are normative.
 
 **announce**: validated against `announce.schema.json` (schema 2). See `samples/valid/`.
 
@@ -66,12 +65,6 @@ Subscribing to `cmd` only after the announce means the hub never sends a command
 ```
 On failure `ok:false` and `error` is a short code string (`unknown_endpoint`, `unknown_capability`, `out_of_range`, `bad_type`, `busy`, `unsupported`, `bad_request`; free text is not allowed). The hub waits 3 s for an ack. **The ack means "accepted, motion started"**: `values` echo the accepted target, not the position reached. `state` reports actual progress, and for capabilities with `settle_s` the hub verifies convergence within `settle_s` (`mcp-tools.md`). The 3 s timeout is unchanged.
 
-**perception event**
-```json
-{"ts": 1760000000, "node": "jetson-yolo", "source_id": "cam0", "kind": "detection_change",
- "detections": [{"label": "person", "conf": 0.81, "bbox": [10, 20, 100, 200]}], "summary": "person appeared"}
-```
-
 **services health** (retained, interval ~10 s)
 ```json
 {"ts": 1760000000, "service": "vision-node", "cpu_pct": 41.0, "mem_available_mb": 812, "temp_c": 62.5, "queue_depth": 0}
@@ -97,9 +90,9 @@ TLS certificate dates are checked against the board's clock, and a board without
 ## ACL rules (enforced through dynamic-security)
 
 - Every node has its own MQTT user (username = `node_id`) and its own role cloned from the template `node-template`, whose ACLs allow publish and subscribe **only** on `home/v1/nodes/<node_id>/#` (dynsec ACL types `publishClientSend`, `publishClientReceive`, `subscribePattern`, `unsubscribePattern`, all on that one subtree).
-- A node has **no** access to any other node's subtree, to `perception/`, or to `services/`.
+- A node has **no** access to any other node's subtree or to `services/`.
 - The hub (`hub-admin`) is privileged: subscribes `home/v1/#`, publishes `nodes/+/cmd`, manages dynsec via `$CONTROL/dynamic-security/v1`. It is the only client allowed on `$CONTROL/#`.
-- Perception nodes and services get their own users with roles for `perception/<node>/events` or `services/<name>/health` publish only.
+- Services get their own users with roles for `services/<name>/health` publish only.
 - Forgetting a node deletes its user and role (real revocation), disconnects its client, and clears its retained topics.
 - Device strings in payloads are untrusted: length-limited, sanitized, never put raw into LLM prompts.
 - **One role per node, not one shared `%u` role (decision, with evidence).** A single shared role using `home/v1/nodes/%u/#` was considered. The dynamic-security documentation says the publish ACL types may use `%c`/`%u` substitution, but in the Mosquitto **v2.0.20** plugin source (`plugins/dynamic-security/acl.c`) `acl_check_publish_c_send` and `acl_check_publish_c_recv` call plain `mosquitto_topic_matches_sub(acl->topic, ...)` with no substitution, so a `%u` publish ACL would match nothing in 2.0.20 (only the subscribe/unsubscribe pattern types go through the pattern checker there). Substitution for publish ACLs (`mosquitto_topic_matches_sub_with_pattern`) exists only on later `master`. We therefore keep a **literal per-node role** `node-<node_id>` created from `deploy/mosquitto/node-role.template.json` (placeholder `{{node_id}}` substituted by the hub's dynsec client, or by `deploy/mosquitto/dynsec-node-user.ps1` for testing). Revisit when the broker image is bumped to a release containing the pattern-aware publish check; `deploy/mosquitto/acl-test.ps1` would prove it.
@@ -108,6 +101,8 @@ TLS certificate dates are checked against the board's clock, and a board without
 - `deploy/mosquitto/dynsec-bootstrap.ps1` creates only the initial config with the hub admin account.
 
 ## Contract changelog
+
+- **v7**: the node-to-agent event topic tree and its payload schema were removed (nothing published or consumed it).
 
 - **S0h** (announce stays schema 2; `mqtt.md` changelog only, `gateway.yaml` 2.11.0, `agent-internal.yaml` 1.3.0, `device-hub-internal.yaml` 1.4.0, `mcp-tools.md` v7, `agent-events.md` v8). All additive, nothing removed or renamed:
   - `gateway.yaml`: `GET /admin/action-log` (admin only; filters node/endpoint/user/status/time; cursor pagination; no trace rows); `WsMessage` and `SseEvent` schemas with valid and invalid samples (dashboard types can be generated); `Capability.settle_s`; `409 confirmation_required` on a direct set (and a `needs_confirmation` scene run) carries a server-built `summary`, `action` and `action_hash`; `Route` enum.

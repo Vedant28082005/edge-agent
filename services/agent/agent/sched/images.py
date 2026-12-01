@@ -24,6 +24,6 @@ class NodeImage:
 
 @dataclass(frozen=True, slots=True)
 class SnapshotRef:
-    """Ask yolo-node to grab a frame itself. Only ever built by `YoloNodeClient.snapshot_source`, which has applied the
+    """Ask vision-node to read a frame of its own source. Only ever built by `VisionNodeClient.snapshot_source`, which has applied the
     role and room checks; no image crosses the wire."""
     source_id: str

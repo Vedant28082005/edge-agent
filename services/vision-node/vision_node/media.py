@@ -61,17 +61,6 @@ def inspect_image(data: bytes) -> ImageInfo:
     return ImageInfo(mime, w, h)
 
 
-def decode_rgb(data: bytes) -> Image.Image:
-    """Full decode (YOLO only), after inspect_image passed. Corrupt or truncated data -> bad_image."""
-    try:
-        im = Image.open(io.BytesIO(data))
-        im.load()
-        return im.convert("RGB")
-    except (UnidentifiedImageError, OSError, ValueError, SyntaxError, Image.DecompressionBombError):
-        raise ApiError("bad_image")
-
-
-# ------------------------------------------------------------------------------------------------ audio
 def sniff_audio(data: bytes) -> str:
     if data[:4] == b"RIFF" and data[8:12] == b"WAVE":
         return "wav"

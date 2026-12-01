@@ -863,7 +863,7 @@ def create_public_app(ctx: Ctx) -> FastAPI:
                     row["queue_depth"] = b["pending_acks"]
             return row
         rows = await asyncio.gather(probe("device-hub", ctx.hub), probe("agent", ctx.agent, "/v1/health"),
-                                    probe("vision-node", ctx.vision), probe("yolo-node", ctx.yolo))
+                                    probe("vision-node", ctx.vision))
         return {"nodes": [{"name": "gateway", "up": True}, *rows]}
 
     @r.post("/ws/ticket")

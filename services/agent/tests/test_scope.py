@@ -332,16 +332,11 @@ async def test_route_values_follow_the_extended_enum(tmp_path):
             async def answer(self, s, q, images):
                 return BackendAnswer(True, "Yes.", 50.0)
 
-        e.agent.sched.router.avail.register(Backend("yolo_pi"))
-        ctx = e.agent.new_request("alice", "s1", "is there a person at the door?", images=1)
-        assert one(await collect(ctx), "final")["route"] == "yolo"
-        assert e.agent.store.traces(1)[0]["detail"]["sse_route"] == "yolo"
-        e.agent.sched.router.avail.backends.clear()
         e.agent.sched.router.avail.register(Backend("vlm_yesno"))
         ctx = e.agent.new_request("alice", "s1", "is the porch light on in the picture?", images=1)
         ev = await collect(ctx)
         assert one(ev, "final")["route"] == "vlm"
         routes = {t["detail"]["sse_route"] for t in e.agent.store.traces(20)}
-        assert routes <= {"fast", "llm", "sensor", "yolo", "vlm"} and "vision" not in routes
+        assert routes <= {"fast", "llm", "sensor", "vlm"} and "vision" not in routes
     finally:
         await e.close()

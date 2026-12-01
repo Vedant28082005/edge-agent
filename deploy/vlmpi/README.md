@@ -3,8 +3,8 @@
 Runs the existing `services/vision-node` (contract `vision-node-internal.yaml` 1.0.0, unchanged) as a venv + two systemd **user**
 units on the vlmpi (Pi 5, 4 GB, Debian 13, Python 3.13): `llama-vision` (llama-server, Qwen3-VL-2B Q4_K_M + mmproj Q8_0,
 `-c 1024 -np 1 -t 4`, 127.0.0.1:8081) and `vision-node` (listens on the Tailscale address 100.122.169.70, port 8300,
-`X-Service-Secret`). Whisper and YOLO are switched off (`"whisper": {"enabled": false}`, `"yolo": ...`): their operations answer
-503 `vision_unavailable` and `/health` reports only the VLM. Images are downscaled to 224 px (`limits.vlm_max_side`) before
+`X-Service-Secret`). Whisper is switched off (`"whisper": {"enabled": false}`): `/v1/stt` answers 503
+`vision_unavailable` and `/health` reports only the VLM. Images are downscaled to 224 px (`limits.vlm_max_side`) before
 llama-server. `MemoryMax` values are `[est]`. Logs: llama-server runs with `--log-disable` and stdout discarded; vision-node logs
 WARNING and above only (journald on the SD card stays tiny).
 
@@ -117,7 +117,7 @@ with that config simply finds the node has no snapshot (a 404 is handled neutral
 ## Presence node: a hub motion sensor, camera-free demo
 
 `services/presence-node` (see its README) asks vision-node about the `livingroom` source every 45 s (`poll_s`) and reports
-`motion` to the hub. **Unknown is shown as the node being offline, never as "empty".** It needs vision-node contract 1.2.0.
+`motion` to the hub. **Unknown is shown as the node being offline, never as "empty".** It needs vision-node contract 2.0.0.
 Memory: about 40 MB `[est]`; one yes/no costs about 3.5 s `[measured]` of the single model slot per poll.
 
 Run the steps in order. Steps 3 to 6 should take under 10 minutes (the provisioning session expires).
@@ -130,7 +130,7 @@ Run the steps in order. Steps 3 to 6 should take under 10 minutes (the provision
    ```powershell
    ssh vlmpi@100.122.169.70 "mv ~/edge-vision/config/vision-node.json.new ~/edge-vision/config/vision-node.json && systemctl --user restart vision-node && sleep 5 && curl -s http://100.122.169.70:8300/health"
    ```
-   `/health` shows `"contract_version":"1.2.0"`.
+   `/health` shows `"contract_version":"2.0.0"`.
 3. Provision the node from the PC (asks for the admin password; writes git-ignored credentials, prints node id and broker):
    ```powershell
    tools\sim-node\provision-sim.ps1 -NodeId presence-livingroom -GatewayUrl https://<pi-brain gateway url>

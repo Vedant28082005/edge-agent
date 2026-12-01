@@ -1,4 +1,4 @@
-"""--mock: fake hub, agent, vision-node and yolo-node living in-process behind httpx ASGI transports (no network).
+"""--mock: fake hub, agent and vision-node living in-process behind httpx ASGI transports (no network).
 
 The fake hub is deliberately thin but honours the same rules the real one does for the gateway: X-Service-Secret,
 canonical action hashes, and consuming `risk: confirm` tokens through the gateway's REAL internal listener app."""
@@ -447,24 +447,14 @@ class FakeVision:
         self.app = app
 
 
-class FakeYolo:
-    def __init__(self) -> None:
-        app = FastAPI(docs_url=None, openapi_url=None)
-
-        @app.get("/health")
-        async def health():
-            return {"mem_available_mb": 900, "queue_depth": 1, "temp_c": 60.0}
-        self.app = app
-
-
 def asgi(app) -> httpx.ASGITransport:
     return httpx.ASGITransport(app=app)
 
 
 class Mock:
-    def __init__(self, ctx: Ctx, hub: FakeHub, agent: FakeAgent, vision: FakeVision, yolo: FakeYolo, internal_app, hub_secret: str,
+    def __init__(self, ctx: Ctx, hub: FakeHub, agent: FakeAgent, vision: FakeVision, internal_app, hub_secret: str,
                  device_hub_secret: str) -> None:
-        self.ctx, self.hub, self.agent, self.vision, self.yolo = ctx, hub, agent, vision, yolo
+        self.ctx, self.hub, self.agent, self.vision = ctx, hub, agent, vision
         self.internal_app, self.hub_secret, self.device_hub_secret = internal_app, hub_secret, device_hub_secret
         self.passwords: dict[str, str] = {}
 
@@ -480,14 +470,14 @@ def build_mock(cfg: Config | None = None, *, data_dir: str | None = None, clock=
     (ver / "device-hub.sha256").write_text(sha256_hex(dh_secret), encoding="utf-8")
     cfg.verifier_dir = str(ver)
     SECRETS.add(dh_secret)
-    hub, agent, vision, yolo = FakeHub(secrets.token_urlsafe(24)), FakeAgent(secrets.token_urlsafe(24)), FakeVision(), FakeYolo()
+    hub, agent, vision = FakeHub(secrets.token_urlsafe(24)), FakeAgent(secrets.token_urlsafe(24)), FakeVision()
     SECRETS.add(agent.secret)
-    ctx = build_ctx(cfg, transports={"hub": asgi(hub.app), "agent": asgi(agent.app), "vision": asgi(vision.app), "yolo": asgi(yolo.app)},
+    ctx = build_ctx(cfg, transports={"hub": asgi(hub.app), "agent": asgi(agent.app), "vision": asgi(vision.app)},
                     hub_secret=hub.secret, agent_secret=agent.secret, clock=clock or time.time, db_path=":memory:", agent_push=False)
     internal = create_internal_app(ctx)
     hub.consume_client = httpx.AsyncClient(base_url="http://gateway-internal", transport=asgi(internal),
                                            headers={"X-Service-Secret": dh_secret})
-    m = Mock(ctx, hub, agent, vision, yolo, internal, hub.secret, dh_secret)
+    m = Mock(ctx, hub, agent, vision, internal, hub.secret, dh_secret)
     if seed_users:
         for name, role, rooms in (("admin", "admin", []), ("member", "member", ["Bedroom", "Kitchen"]), ("guest", "guest", ["Bedroom"])):
             pw = secrets.token_urlsafe(12)

@@ -1,5 +1,4 @@
-"""Real-backend request shapes against httpx mock transports (llama-server / whisper.cpp are not available on the PC),
-and the YOLO post-processing on synthetic tensors."""
+"""Real-backend request shapes against httpx mock transports (llama-server / whisper.cpp are not available on the PC),."""
 import base64
 import json
 
@@ -8,7 +7,7 @@ import pytest
 
 from conftest import png
 from vision_node.errors import ApiError
-from vision_node.real import SYSTEM_PROMPT, COCO_LABELS, LlamaVlm, WhisperStt, postprocess
+from vision_node.real import SYSTEM_PROMPT, LlamaVlm, WhisperStt
 
 
 def llama(handler):
@@ -112,22 +111,3 @@ async def test_llama_loading_status_is_not_loaded():
     assert await v.loaded() is False
     v = llama(lambda r: httpx.Response(200, json={"status": "ok"}))
     assert await v.loaded() is True
-
-
-def test_yolo_postprocess_nms_and_scaling():
-    np = pytest.importorskip("numpy")
-    out = np.zeros((1, 84, 8400), dtype=np.float32)
-
-    def put(i, cx, cy, w, h, cls, score):
-        out[0, :4, i] = (cx, cy, w, h)
-        out[0, 4 + cls, i] = score
-    put(0, 320, 320, 100, 100, 0, 0.9)          # person
-    put(1, 322, 322, 100, 100, 0, 0.8)          # duplicate of 0 -> suppressed
-    put(2, 322, 322, 100, 100, 41, 0.7)         # cup, same box but another class -> kept
-    put(3, 100, 100, 20, 20, 15, 0.1)           # below min_conf
-    dets = postprocess(out, scale=0.5, pad=(0, 80), width=1280, height=960, min_conf=0.25, max_det=50)
-    assert [d.label for d in dets] == ["person", "cup"] and dets[0].conf == pytest.approx(0.9)
-    x, y, w, h = dets[0].bbox
-    assert (x, y, w, h) == pytest.approx((540, 380, 200, 200))
-    assert len(postprocess(out, 0.5, (0, 80), 1280, 960, 0.25, 1)) == 1
-    assert COCO_LABELS[0] == "person" and COCO_LABELS[41] == "cup" and len(COCO_LABELS) == 80
