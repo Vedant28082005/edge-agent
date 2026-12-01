@@ -10,7 +10,7 @@ from PIL import Image
 from PIL.PngImagePlugin import PngInfo
 
 from conftest import wav
-from vision_node.backends import RawDetection, VlmText
+from vision_node.backends import VlmText
 
 QM, AM, IM, FM, TM, EM = ("QUESTIONMARK-7f3a9c", "ANSWERMARK-91bcd2", "IMAGEMARK-55aa01",
                           "FILENAMEMARK-d00d", "TRANSCRIPTMARK-ab12", "EXCMARK-cafe99")
@@ -47,14 +47,12 @@ async def test_all_operations_leave_no_content_in_logs_and_no_temp_files(env, ca
     env.backends.vlm.short_out = VlmText(AM)
     env.backends.vlm.json_out = {"a": AM}
     env.backends.stt.out = TM
-    env.backends.detect.out = [RawDetection("person", 0.9, (1, 1, 5, 5))]
     schema = {"type": "object", "properties": {"a": {"type": "string", "maxLength": 40}}}
     calls = [
         ("/v1/vlm/yesno", {"question": QM, "image_ref": "r1"}, img, "image"),
         ("/v1/vlm/short", {"question": QM}, img, "image"),
         ("/v1/vlm/json", {"question": QM, "schema": schema, "max_tokens": 32, "timeout_ms": 5000}, img, "image"),
         ("/v1/stt", {}, marked_wav(), "audio"),
-        ("/v1/detect", {}, img, "image"),
         ("/v1/vlm/yesno", {"question": QM}, img, "image"),                       # cache hit
         ("/v1/vlm/yesno", {"question": QM, "bad": 1}, img, "image"),            # 400
         ("/v1/vlm/yesno", {"question": QM}, b"GIF89a" + IM.encode(), "image"),  # 415

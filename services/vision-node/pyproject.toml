@@ -1,7 +1,7 @@
 [project]
 name = "vision-node"
 version = "0.1.0"
-description = "Edge agent vision-node (pi-vision): Qwen3-VL via llama-server, whisper.cpp, YOLOv8n fallback"
+description = "Edge agent vision-node (pi-vision): Qwen3-VL via llama-server, whisper.cpp"
 requires-python = ">=3.11"
 dependencies = [
     "starlette>=0.37",
@@ -13,8 +13,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-yolo = ["numpy>=1.26", "onnxruntime>=1.18"]
-dev = ["pytest", "pytest-timeout", "numpy>=1.26"]
+dev = ["pytest", "pytest-timeout"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

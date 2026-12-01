@@ -11,7 +11,7 @@ from vision_node.media import MAX_IMAGE_BYTES
 
 Q = {"question": "Is the light on?"}
 OPS = [("/v1/vlm/yesno", Q, "image"), ("/v1/vlm/short", Q, "image"),
-       ("/v1/detect", {}, "image"), ("/v1/stt", {}, "audio")]
+       ("/v1/stt", {}, "audio")]
 
 
 def file_for(part):
@@ -26,7 +26,7 @@ async def test_every_operation_requires_the_secret(env, path, params, part):
         r = await env.post(path, params, file_for(part), part, secret=secret)
         assert r.status_code == 401 and r.json()["error"] == "unauthorized", secret
     assert (await env.post(path, params, file_for(part), part)).status_code == 200
-    assert env.backends.vlm.calls + env.backends.stt.calls + env.backends.detect.calls == 1
+    assert env.backends.vlm.calls + env.backends.stt.calls == 1
 
 
 @pytest.mark.anyio

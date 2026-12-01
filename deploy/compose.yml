@@ -82,6 +82,9 @@ services:
       - ${SECRETS_DIR:-/etc/edge-agent/secrets}/gateway.secret:/etc/edge-agent/secrets/gateway.secret:ro
       - ${SECRETS_DIR:-/etc/edge-agent/secrets}/agent-api.secret:/etc/edge-agent/secrets/agent-api.secret:ro
       - ${SECRETS_DIR:-/etc/edge-agent/secrets}/verifiers:/etc/edge-agent/secrets/verifiers:ro
+      # the gateway's secret for vision-node speech to text, mounted into the gateway only. CREATE THE FILE FIRST
+      # (deploy/runbooks/v24.md): Docker turns a missing bind-mount source into a root-owned directory.
+      - ${SECRETS_DIR:-/etc/edge-agent/secrets}/gateway-vision.secret:/etc/edge-agent/secrets/gateway-vision.secret:ro
 
   agent:
     <<: *hardening

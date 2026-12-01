@@ -162,6 +162,32 @@ describe("devices", () => {
     expect(within(card).getByRole("slider", { name: "Brightness" })).toBeDisabled();
   });
 
+  const presence = (online: boolean) => ({
+    endpoint_id: "ep_00000009", name: "Living room presence", room: "bedroom", type: "sensor" as const, online, enabled: true,
+    risk: "normal" as const, capabilities: [{ id: "motion", kind: "sensor" as const, type: "bool" as const }], state: { motion: true },
+  });
+
+  it.each(["admin", "member", "guest"] as const)("an offline motion sensor reads unknown, never its last value (%s)", async (role) => {
+    server.use(...baseRoutes(role, [presence(false)]));
+    await openApp(role);
+    const card = screen.getByRole("article", { name: "Living room presence" });
+    expect(within(card).getByText("unknown")).toBeInTheDocument();
+    expect(screen.queryByText("true")).not.toBeInTheDocument();           // card and room readings strip alike
+    expect(within(screen.getByLabelText("Room readings")).getByText("unknown")).toBeInTheDocument();
+  });
+
+  it("goes from the live value to unknown when the node drops, as soon as the gateway says the registry changed", async () => {
+    let online = true;
+    server.use(route("get", "/devices", () => ({ json: [presence(online)] })), ...baseRoutes("member", [presence(true)]));
+    const { ws } = await openApp("member");
+    const card = () => screen.getByRole("article", { name: "Living room presence" });
+    expect(within(card()).getByText("true")).toBeInTheDocument();
+    online = false;
+    push(ws, { type: "registry_changed", version: 3, endpoint_ids: ["ep_00000009"] });
+    await waitFor(() => expect(within(card()).getByText("unknown")).toBeInTheDocument());
+    expect(screen.queryByText("true")).not.toBeInTheDocument();
+  });
+
   it("shows an empty state when there are no devices", async () => {
     server.use(...baseRoutes("admin", []));
     await openApp();

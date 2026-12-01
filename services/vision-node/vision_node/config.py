@@ -16,15 +16,14 @@ class Config:
     host: str = "127.0.0.1"                 # production: the node's Tailscale address (never 0.0.0.0)
     port: int = 8300
     verifier_file: str = "/etc/edge-agent/secrets/verifiers/agent.sha256"
+    snapshot_verifier_file: str | None = None   # optional second caller (presence node): yes/no snapshots only
+    stt_verifier_file: str | None = None        # optional third caller (gateway): POST /v1/stt only
     contracts_dir: str | None = None
     llama_url: str = "http://127.0.0.1:8081"
     llama_model_name: str = "qwen3-vl-2b-q4"
     whisper_url: str = "http://127.0.0.1:8082"
     whisper_model_name: str = "whisper-base.en"
     whisper_enabled: bool = True            # false: STT answers 503 vision_unavailable and is left out of /health
-    yolo_model_path: str = "/var/lib/edge-agent/models/yolov8n.onnx"
-    yolo_model_name: str = "yolov8n"
-    yolo_enabled: bool = True               # false: /v1/detect answers 503 vision_unavailable and is left out of /health
     ffmpeg: str = "ffmpeg"
     min_mem_mb: int = 400
     max_waiting: int = 4
@@ -36,16 +35,15 @@ class Config:
     def validate(self, mock: bool) -> "Config":
         if not _NODE.fullmatch(self.node):
             raise SystemExit("vision-node: bad node name")
-        for m in (self.llama_model_name, self.whisper_model_name, self.yolo_model_name):
+        for m in (self.llama_model_name, self.whisper_model_name):
             if not _MODEL.fullmatch(m):
                 raise SystemExit("vision-node: bad model name")
         if not mock and self.host in ("", "0.0.0.0", "::", "[::]"):
             raise SystemExit("vision-node: refusing to bind a wildcard address; use the node's Tailscale address")
         from .frames import validate_sources
         validate_sources(self.sources)
-        for flag in (self.whisper_enabled, self.yolo_enabled):
-            if not isinstance(flag, bool):
-                raise SystemExit("vision-node: whisper.enabled and yolo.enabled must be booleans")
+        if not isinstance(self.whisper_enabled, bool):
+            raise SystemExit("vision-node: whisper.enabled must be a boolean")
         if isinstance(self.vlm_max_side, bool) or not isinstance(self.vlm_max_side, int) or not (
                 self.vlm_max_side == 0 or 64 <= self.vlm_max_side <= 1024):
             raise SystemExit("vision-node: vlm_max_side must be 0 or 64..1024")
@@ -61,9 +59,9 @@ def load_config(path: str | None) -> Config:
     names = {f.name for f in fields(Config)}
     flat: dict = {}
     for k, v in raw.items():
-        if isinstance(v, dict) and k in ("http", "auth", "llama", "whisper", "yolo", "limits"):
+        if isinstance(v, dict) and k in ("http", "auth", "llama", "whisper", "limits"):
             for kk, vv in v.items():
-                flat[{"http": "", "auth": "", "llama": "llama_", "whisper": "whisper_", "yolo": "yolo_", "limits": ""}[k] + kk] = vv
+                flat[{"http": "", "auth": "", "llama": "llama_", "whisper": "whisper_", "limits": ""}[k] + kk] = vv
         else:
             flat[k] = v
     unknown = set(flat) - names

@@ -1,6 +1,6 @@
 {
   "ok": true,
-  "service": "yolo-node",
+  "service": "other-node",
   "node": "pi-vision",
   "contract_version": "1.0.0",
   "mem_available_mb": 812.0,

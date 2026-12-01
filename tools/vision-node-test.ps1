@@ -29,7 +29,7 @@ if (-not (Test-Path $py)) {
     if ($LASTEXITCODE -ne 0) { throw 'python -m venv failed' }
 }
 $ErrorActionPreference = 'Continue'   # PS 5.1 turns native stderr into errors
-& $py -c "import starlette, uvicorn, httpx, jsonschema, yaml, PIL, numpy, pytest, pytest_timeout" 2>&1 | Out-Null
+& $py -c "import starlette, uvicorn, httpx, jsonschema, yaml, PIL, pytest, pytest_timeout" 2>&1 | Out-Null
 $have = ($LASTEXITCODE -eq 0)
 $ErrorActionPreference = 'Stop'
 if (-not $have) {

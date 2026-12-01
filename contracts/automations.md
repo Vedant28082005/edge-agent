@@ -1,4 +1,4 @@
-# Automations (rules engine), contract v1
+# Automations (rules engine), contract v2
 
 A bounded, closed rule layer in the gateway. **No LLM runs at rule time.** Schemas and routes live in `openapi/gateway.yaml` (tag `automations`, `AutomationRule*`, `Notification*`, `/admin/automations/kill-switch`); this file states the invariants. Everything here is a contract: changing a rule field, trigger, action, outcome or notification level needs a version bump (this header, `gateway.yaml` `info.version`) and new samples.
 
@@ -23,6 +23,7 @@ A bounded, closed rule layer in the gateway. **No LLM runs at rule time.** Schem
 7. **Bounds.** At most 100 rules; an action rate is capped by `cooldown_s` and `max_runs_per_day`; an engine-wide cap of 60 automated `set_state` per hour guards against feedback loops (excess runs are `failed` with `error: rate_limited`). A rule whose action triggers itself is dampened by its own cooldown.
 8. **Untrusted strings.** Rule `name` and `notify.text` are user-authored labels, length-limited and displayed as plain text; notification text built by the server uses admin-set endpoint and rule labels only. No device-supplied string is stored in a rule or notification, and none of it is ever placed in an LLM prompt. No secret, `confirmation_token` or token appears in a rule, run record, notification or event.
 9. **Registry changes.** On every registry change the gateway re-validates all rules; a rule referencing a forgotten endpoint, a missing capability, a type/range mismatch or a now-`risk: confirm` action target becomes `broken` (never run, never silently deleted), a `rule_broken` notification is sent, and `automations_changed {change: broken}` is pushed. `adminForgetNode` counts affected rules in `ForgetUsage.automations`.
+10. **A sensor on an offline endpoint is unknown.** The hub keeps its last value, but that value says nothing about now: a `device_state` condition on it is not met (`skipped_condition`, whatever the operator and value), and a `duration_in_state` trigger does not count offline time (the timer restarts from the next report). `device_state_change` fires only on reported values, so going offline fires nothing; `device_offline` is the trigger for that. Actuator states are unaffected. (v2)
 
 ## Notifications
 

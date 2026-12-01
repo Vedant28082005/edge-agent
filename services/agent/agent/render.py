@@ -125,7 +125,7 @@ def describe_reads(outs: list[CallOutcome], reg: DeviceRegistry) -> str:
             nm = name(reg, o.args.get("endpoint_id"))
             cap = clean_label(o.result.get("capability"), 24)
             unit = clean_label(o.result.get("unit"), 8)
-            stale = " (last known)" if o.result.get("stale") else ""
+            stale = " (last known)" if o.result.get("stale") and o.result.get("value") != "unknown" else ""
             parts.append(f"{nm} {cap}: {fmt_value(o.result.get('value'))}{unit}{stale}.")
         else:
             for s in o.result.get("states") or []:

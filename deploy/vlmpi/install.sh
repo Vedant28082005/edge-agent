@@ -23,13 +23,18 @@ python3 -c 'import sys; assert sys.version_info >= (3, 11), sys.version' || { ec
 
 umask 077
 mkdir -p "$BASE/app" "$BASE/config" "$BASE/secrets/verifiers" "$BASE/frames/livingroom"   # frames/<source id>: demo images, never written by the node
-chmod 700 "$BASE/secrets" "$BASE/secrets/verifiers"
+mkdir -p "$BASE/creds/presence"                                                            # ca.pem + <node_id>.cred, copied by hand
+chmod 700 "$BASE/secrets" "$BASE/secrets/verifiers" "$BASE/creds" "$BASE/creds/presence"
 
-# code: the service package and the one contract file it validates against (replaced as a whole, so a partial copy heals)
-rm -rf "$BASE/app/vision_node" "$BASE/app/contracts"
+# code: the packages and the contract files they validate against (replaced as a whole, so a partial copy heals).
+# simesp32 is the node protocol engine the presence node reuses.
+rm -rf "$BASE/app/vision_node" "$BASE/app/presence" "$BASE/app/simesp32" "$BASE/app/contracts"
 cp -r "$STAGE/services/vision-node/vision_node" "$BASE/app/vision_node"
+cp -r "$STAGE/services/presence-node/presence" "$BASE/app/presence"
+cp -r "$STAGE/tools/sim-esp32/simesp32" "$BASE/app/simesp32"
 mkdir -p "$BASE/app/contracts/openapi"
 cp "$STAGE/contracts/openapi/vision-node-internal.yaml" "$BASE/app/contracts/openapi/"
+for f in announce state ack; do cp "$STAGE/contracts/$f.schema.json" "$BASE/app/contracts/"; done
 find "$BASE/app" -name __pycache__ -prune -exec rm -rf {} +
 
 # venv, wheels only (fails loudly if a pinned wheel does not exist for aarch64 / this Python). Re-creates a half-made venv.
@@ -51,36 +56,73 @@ if [ -f "$BASE/config/vision-node.json" ]; then
 else
   mv "$BASE/config/vision-node.json.new" "$BASE/config/vision-node.json"
 fi
+if [ ! -f "$BASE/config/presence.json" ]; then
+  render "$HERE/presence.json.template" > "$BASE/config/presence.json"
+fi
+
+# The presence node's own secret for vision-node: both ends are on this host, so it is made here and never leaves it.
+# Created only when missing (never rotated behind your back); the verifier is re-derived from the secret that exists.
+if [ ! -s "$BASE/secrets/presence.secret" ]; then
+  head -c 32 /dev/urandom | base64 | tr -d '\n' > "$BASE/secrets/presence.secret"
+  rm -f "$BASE/secrets/verifiers/presence.sha256"
+fi
+if [ ! -s "$BASE/secrets/verifiers/presence.sha256" ]; then
+  tr -d '\n' < "$BASE/secrets/presence.secret" | sha256sum | cut -d' ' -f1 | tr -d '\n' > "$BASE/secrets/verifiers/presence.sha256"
+fi
+chmod 600 "$BASE/secrets/presence.secret" "$BASE/secrets/verifiers/presence.sha256"
+
+if [ ! -f "$BASE/config/whisper.env" ]; then
+  render "$HERE/whisper.env.template" > "$BASE/config/whisper.env"
+fi
+command -v ffmpeg >/dev/null 2>&1 || echo "note: ffmpeg is not installed: speech accepts 16 kHz mono WAV only (webm/m4a/aac need it)"
+
 if [ ! -f "$BASE/config/llama.env" ]; then
   render "$HERE/llama.env.template" > "$BASE/config/llama.env"
 fi
 
 # units (code, not configuration: refreshed on every run); nothing is enabled or started.
 # systemd does not expand ${VAR} in the first word of ExecStart, so the llama-server path is rendered in from llama.env.
-VLM_BIN="$(sed -n -e 's/^VLM_BIN=//p' "$BASE/config/llama.env" | tail -n 1 | sed -e 's/^"\(.*\)"$/\1/')"
-case "$VLM_BIN" in
-  /*) ;;
-  *) echo "llama.env: VLM_BIN must be an absolute path"; exit 1 ;;
-esac
-case "$VLM_BIN" in
-  *[!A-Za-z0-9_./+-]*) echo "llama.env: VLM_BIN has characters that are not allowed in a unit path"; exit 1 ;;
-esac
-[ -x "$VLM_BIN" ] || { echo "llama.env: VLM_BIN is not an executable file: $VLM_BIN"; exit 1; }
+env_binary() {  # $1 = env file, $2 = variable naming an executable; prints it or stops the install
+  local v
+  v="$(sed -n -e "s/^$2=//p" "$1" | tail -n 1 | sed -e 's/^"\(.*\)"$/\1/')"
+  case "$v" in
+    /*) ;;
+    *) echo "$(basename "$1"): $2 must be an absolute path" >&2; return 1 ;;
+  esac
+  case "$v" in
+    *[!A-Za-z0-9_./+-]*) echo "$(basename "$1"): $2 has characters that are not allowed in a unit path" >&2; return 1 ;;
+  esac
+  [ -x "$v" ] || { echo "$(basename "$1"): $2 is not an executable file: $v" >&2; return 1; }
+  printf '%s' "$v"
+}
+VLM_BIN="$(env_binary "$BASE/config/llama.env" VLM_BIN 2>&1)" || { echo "$VLM_BIN"; exit 1; }
+WHISPER_BIN="$(env_binary "$BASE/config/whisper.env" WHISPER_BIN 2>&1)" || { echo "$WHISPER_BIN"; exit 1; }
 mkdir -p "$UNITS"
 sed -e "s|__VLM_BIN__|$VLM_BIN|" "$HERE/llama-vision.service.template" > "$UNITS/llama-vision.service"
-cp "$HERE/vision-node.service" "$UNITS/"
+sed -e "s|__WHISPER_BIN__|$WHISPER_BIN|" -e "s|__WHISPER_LIB_DIR__|$(dirname "$WHISPER_BIN")|" \
+  "$HERE/whisper-vision.service.template" > "$UNITS/whisper-vision.service"
+cp "$HERE/vision-node.service" "$HERE/vision-presence.service" "$UNITS/"
 systemctl --user daemon-reload || echo "note: systemctl --user is not available in this shell; run daemon-reload in a login session"
 
-# offline self-check: the node must load its config and contract
-( cd "$BASE/app" && PYTHONPATH="$BASE/app" "$BASE/venv/bin/python" - <<'PY'
-import os
+# offline self-check: the node must load its config and contract. An upgrade can remove a config key, so the kept config may
+# no longer load: then the new rendering is checked instead and you are told to adopt it before (re)starting the node.
+check_config() {  # $1 = config file
+  ( cd "$BASE/app" && PYTHONPATH="$BASE/app" "$BASE/venv/bin/python" - "$1" <<'PY'
+import sys
 from vision_node.config import load_config
 from vision_node.contract import Contract
-c = load_config(os.path.expanduser("~/edge-vision/config/vision-node.json")).validate(mock=False)
+c = load_config(sys.argv[1]).validate(mock=False)
 Contract(c.contracts_dir)
-print("config + contract OK:", c.host, c.port, "whisper", c.whisper_enabled, "yolo", c.yolo_enabled, "vlm_max_side", c.vlm_max_side)
+print("config + contract OK:", c.host, c.port, "whisper", c.whisper_enabled, "vlm_max_side", c.vlm_max_side)
 PY
-)
+  )
+}
+if ! check_config "$BASE/config/vision-node.json"; then
+  [ -f "$BASE/config/vision-node.json.new" ] || { echo "config/vision-node.json does not load"; exit 1; }
+  check_config "$BASE/config/vision-node.json.new" || { echo "the new rendering does not load either"; exit 1; }
+  echo "ACTION REQUIRED: the existing config/vision-node.json is not valid for this version."
+  echo "     Adopt config/vision-node.json.new before (re)starting vision-node."
+fi
 
 echo
 if [ -s "$BASE/secrets/verifiers/agent.sha256" ]; then
@@ -89,5 +131,9 @@ else
   echo "TODO verifier: write the 64 hex characters (sha256 of the agent secret, no trailing newline) to"
   echo "     $BASE/secrets/verifiers/agent.sha256 and chmod 600 it"
 fi
+[ -s "$BASE/secrets/verifiers/gateway.sha256" ] \
+  || echo "TODO gateway speech verifier: $BASE/secrets/verifiers/gateway.sha256 (deploy/runbooks/v24.md)"
 echo "TODO once, by hand with sudo:  sudo loginctl enable-linger $(id -un)"
-echo "Then:  systemctl --user enable --now llama-vision vision-node      (nothing has been started)"
+echo "Then:  systemctl --user enable --now llama-vision whisper-vision vision-node      (nothing has been started)"
+echo "Presence node (optional): set broker_host in config/presence.json, copy creds into creds/presence/, then"
+echo "       systemctl --user enable --now vision-presence"

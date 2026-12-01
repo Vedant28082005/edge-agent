@@ -21,7 +21,7 @@ import urllib.error
 import urllib.request
 import uuid
 
-EXPECTED_MS = {"yesno": 2300, "json": 7000, "short": 5500}      # short is an estimate
+EXPECTED_MS = {"yesno": 2300, "json": 7000, "short": 5500, "stt": 2500}      # short and stt are estimates
 
 
 def multipart(params: dict, image: bytes) -> tuple[bytes, str]:
@@ -54,15 +54,41 @@ def call(url: str, secret: str, path: str, params: dict, image: bytes, timeout: 
     return code, data if isinstance(data, dict) else {"error": "not_object"}, int((time.monotonic() - t0) * 1000)
 
 
+def transcribe(url: str, secret: str, audio: bytes, timeout: float) -> tuple[int, dict, int]:
+    b = "----smoke" + uuid.uuid4().hex
+    out = bytearray()
+    out += f"--{b}\r\nContent-Disposition: form-data; name=\"params\"\r\nContent-Type: application/json\r\n\r\n{{}}\r\n".encode()
+    out += f"--{b}\r\nContent-Disposition: form-data; name=\"audio\"; filename=\"clip\"\r\nContent-Type: audio/wav\r\n\r\n".encode()
+    out += audio + f"\r\n--{b}--\r\n".encode()
+    req = urllib.request.Request(url + "/v1/stt", data=bytes(out), method="POST",
+                                 headers={"Content-Type": f"multipart/form-data; boundary={b}", "X-Service-Secret": secret})
+    t0 = time.monotonic()
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            code, raw = r.status, r.read()
+    except urllib.error.HTTPError as e:
+        code, raw = e.code, e.read()
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        return 0, {"error": type(e).__name__}, int((time.monotonic() - t0) * 1000)
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        data = {"error": "not_json"}
+    return code, data, int((time.monotonic() - t0) * 1000)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--url", default="http://100.122.169.70:8300")
     ap.add_argument("--secret-file", required=True)
-    ap.add_argument("--image", required=True, action="append", help="jpg/png/webp (max 5 MiB); repeatable")
+    ap.add_argument("--image", action="append", default=[], help="jpg/png/webp (max 5 MiB); repeatable. Optional with --source")
     ap.add_argument("--question", default="Is there a person in the image?")
     ap.add_argument("--source", help="also test POST /v1/vlm/snapshot against this node-owned frame source (vision-node >= 1.1.0)")
+    ap.add_argument("--audio", help="also test POST /v1/stt with this wav file")
     ap.add_argument("--timeout", type=float, default=60.0)
     a = ap.parse_args()
+    if not a.image and not a.source and not a.audio:
+        ap.error("give --image, --source, --audio or several")
     with open(a.secret_file, encoding="utf-8") as f:
         secret = f.read().strip()
     if not secret:
@@ -105,6 +131,19 @@ def main() -> int:
                 bad += 1
                 reason = data.get("error", "?")
                 print(f"  {name:5} {code or 'ERR'}  wall {wall} ms  error={reason}")
+    if a.audio:
+        with open(a.audio, "rb") as f:
+            clip = f.read()
+        print(f"\nspeech to text: {a.audio} ({len(clip) // 1024} KiB)")
+        code, data, wall = transcribe(url, secret, clip, a.timeout)
+        if code == 200:
+            note = "" if wall <= 3 * EXPECTED_MS["stt"] else "  SLOW (>3x expected)"
+            print(f"  stt   200  wall {wall:6d} ms  node {data.get('latency_ms')} ms (queue {data.get('queue_ms')})  audio {data.get('duration_ms')} ms"
+                  f"  expected ~{EXPECTED_MS['stt']} ms[est]{note}")
+            print(f"        -> {data.get('text')!r}")
+        else:
+            bad += 1
+            print(f"  stt   {code or 'ERR'}  wall {wall} ms  error={data.get('error', '?')}")
     if a.source:
         print(f"\nsnapshot source {a.source!r} (the node reads its own frame; nothing is uploaded)")
         for mode, params in (("yesno", {"question": f"Is anyone in the picture? ({run})"}),

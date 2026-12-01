@@ -204,7 +204,7 @@ class ChatService:
         return await asyncio.wait_for(aw, max(1.0, ctx.budget.time_left()))
 
     def _vision_enabled(self) -> bool:
-        """A node is enabled when the router is on and at least one vision/yolo backend is registered."""
+        """A node is enabled when the router is on and at least one vision backend is registered."""
         return bool(self.sched and self.sched.cfg.router and self.sched.router.avail.backends)
 
     async def _ambient_empty_plan(self, ctx: ReqCtx, text: str, reg: DeviceRegistry, outs: list[CallOutcome],
@@ -741,7 +741,7 @@ class ChatService:
             phrased = await self._natural_read(ctx, text, outs, reg, trace, hb_failures)
             if phrased is not None:
                 final, text_source, streamed = phrased + self._tail(outs, reg), "model", True
-        if ctx.images and route not in ("vlm", "yolo"):        # those routes already answered using the image
+        if ctx.images and route != "vlm":        # those routes already answered using the image
             final += " (I can't analyse images yet.)"
         if getattr(ctx, "guard_note", ""):
             final = f"{final} {ctx.guard_note}"

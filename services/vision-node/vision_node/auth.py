@@ -21,6 +21,9 @@ class CallerAuth:
             raise SystemExit("vision-node: verifier file is not a SHA-256 hex digest; refusing to start")
         self._verifier = text.encode("ascii")
 
+    def same_secret_as(self, other: "CallerAuth") -> bool:
+        return hmac.compare_digest(self._verifier, other._verifier)
+
     def check(self, presented: str | None) -> bool:
         if not presented or len(presented) > MAX_SECRET_LEN:
             return False

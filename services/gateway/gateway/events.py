@@ -40,6 +40,7 @@ class Client:
 
 class Broadcaster:
     def __init__(self, queue_size: int = 256) -> None:
+        self.registry_version = 0                # last version seen in a hub registry_changed event
         self.node_of: dict[str, str] = {}          # endpoint_id -> node_id (action log)
         self.room_of: dict[str, str] = {}          # endpoint_id -> room; never forgets (forgotten endpoints stay filtered)
         self.scenes: dict[str, dict] = {}          # scene_id -> last known scene (to judge visibility of a deleted scene)
@@ -253,6 +254,19 @@ async def scene_events(env: dict, hub, bc: Broadcaster, assigned) -> list[Event]
     return out
 
 
+def online_changed_event(env: dict, bc: "Broadcaster") -> Event | None:
+    """A node went online or offline: `online` of its endpoints (GET /devices) changed. Tell everyone who can see one of them
+    with the existing `registry_changed` message, so clients refetch and never keep showing an offline sensor's last value
+    as current. Room-filtered like any registry change; nothing is sent for a node without endpoints."""
+    node = (env.get("data") or {}).get("node_id")
+    if not isinstance(node, str) or not NODE_RE.match(node):
+        return None
+    ids = sorted(eid for eid, n in bc.node_of.items() if n == node)
+    if not ids:
+        return None
+    return Event("registry_changed", {"version": bc.registry_version, "endpoint_ids": ids}, endpoint_ids=ids)
+
+
 def note_settle(actions, name: str, d) -> None:
     """A settle event from the hub or the agent closes the matching `moving` row in the action log."""
     if isinstance(d, dict):
@@ -309,6 +323,13 @@ async def run_hub_subscriber(hub: JsonClient, bc: Broadcaster, stop: asyncio.Eve
                     note_settle(actions, env.get("type"), env.get("data"))
                 if env.get("type") == "registry_changed":
                     await refresh_rooms(hub, bc)
+                    v = (env.get("data") or {}).get("version")
+                    if _int(v):
+                        bc.registry_version = v
+                if env.get("type") == "node_status":
+                    changed = online_changed_event(env, bc)
+                    if changed:
+                        bc.publish(changed)
                 if env.get("type") == "scenes_changed" and assigned is not None:
                     for sev in await scene_events(env, hub, bc, assigned):
                         bc.publish(sev)

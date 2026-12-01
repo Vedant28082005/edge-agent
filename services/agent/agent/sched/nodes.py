@@ -1,18 +1,17 @@
-"""Real vision-node / yolo-node clients behind `PerceptionBackend` (contracts/openapi/vision-node-internal.yaml 1.1.0 and
-yolo-node-internal.yaml 1.0.0; a 1.0.0 vision node is still served: no snapshot, everything else unchanged).
+"""The real vision-node client behind `PerceptionBackend` (contracts/openapi/vision-node-internal.yaml 2.0.0; a 1.0.x vision
+node is still served: no snapshot, everything else unchanged).
 
 Rules this module enforces (CLAUDE.md 4, 6, 10, 11):
 * One secret per node, read from a file (never env/argv), sent only in `X-Service-Secret`, never logged (log lines carry the
   node name, the source and a fixed reason code, nothing from the request or the response). Redirects are not followed.
 * Images go out as a multipart upload and live in RAM only; nothing here writes, caches or logs bytes, the question or an answer.
 * EVERYTHING a node returns is untrusted data. Responses are re-validated by hand against the closed contract schemas (unknown
-  field, wrong type, out-of-range number, label or text outside the allowlist: the whole response is dropped, the source counts
-  as failed). YOLO answer text is built HERE from validated detections, using only labels from the fixed COCO class table;
-  node free text is never copied into it. Short VLM text is shown to the user as a quoted, labelled data block, and the
-  vlm_yesno answer is the closed form yes|no|unsure.
+  field, wrong type, out-of-range number, text outside the allowlist: the whole response is dropped, the source counts as
+  failed). Short VLM text is shown to the user as a quoted, labelled data block, and the vlm_yesno answer is the closed form
+  yes|no|unsure.
 * 429 `queue_full` (and an unusable snapshot source) is "busy": the ladder moves up, the circuit breaker is NOT tripped.
-* Snapshot calls (no image on the wire, the node grabs a camera frame) need an admin or member, a configured source and a room
-  inside the caller's scope; a guest never gets one and any doubt means no snapshot (fail closed).
+* Snapshot calls (no image on the wire, the node reads its own frame source) need an admin or member, a configured source and a
+  room inside the caller's scope; a guest never gets one and any doubt means no snapshot (fail closed).
 Nothing a node returns can name a device, scene or tool: the five runtime tools are untouched."""
 from __future__ import annotations
 
@@ -22,7 +21,6 @@ import logging
 import math
 import re
 import time
-from collections import Counter
 from dataclasses import dataclass
 
 import httpx
@@ -42,7 +40,6 @@ HEALTH_TIMEOUT_S = 3.0
 HEALTH_POLL_S = 30.0
 
 _SAFE_TEXT = re.compile(r"[A-Za-z0-9 .,;:!?'()%/_+-]*")
-_LABEL = re.compile(r"[A-Za-z0-9 _-]{1,32}")
 _MODEL = re.compile(r"[A-Za-z0-9._-]{1,48}")
 _REF = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _SOURCE_ID = re.compile(r"[A-Za-z0-9_-]{1,32}")
@@ -51,23 +48,6 @@ _CTRL = re.compile(r"[\x00-\x1f\x7f]+")
 ERROR_CODES = frozenset({"bad_request", "unauthorized", "payload_too_large", "unsupported_media_type", "bad_image", "bad_audio",
                          "queue_full", "model_error", "schema_violation", "vision_unavailable", "timeout", "unknown_source",
                          "source_offline"})
-
-# The 80 COCO classes (YOLOv8n's fixed class table). Only these labels are ever echoed into an answer.
-COCO = ("person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck", "boat", "traffic light", "fire hydrant",
-        "stop sign", "parking meter", "bench", "bird", "cat", "dog", "horse", "sheep", "cow", "elephant", "bear", "zebra", "giraffe",
-        "backpack", "umbrella", "handbag", "tie", "suitcase", "frisbee", "skis", "snowboard", "sports ball", "kite",
-        "baseball bat", "baseball glove", "skateboard", "surfboard", "tennis racket", "bottle", "wine glass", "cup", "fork", "knife",
-        "spoon", "bowl", "banana", "apple", "sandwich", "orange", "broccoli", "carrot", "hot dog", "pizza", "donut", "cake", "chair",
-        "couch", "potted plant", "bed", "dining table", "toilet", "tv", "laptop", "mouse", "remote", "keyboard", "cell phone",
-        "microwave", "oven", "toaster", "sink", "refrigerator", "book", "clock", "vase", "scissors", "teddy bear", "hair drier",
-        "toothbrush")
-_COCO_SET = frozenset(COCO)
-# question word -> COCO class
-_TARGETS = {"person": "person", "people": "person", "someone": "person", "anyone": "person", "anybody": "person",
-            "somebody": "person", "man": "person", "woman": "person", "kid": "person", "child": "person",
-            "intruder": "person", "dog": "dog", "cat": "cat", "car": "car", "bicycle": "bicycle", "bike": "bicycle",
-            "bird": "bird"}
-_PLURAL = {"person": "people", "mouse": "mice", "sheep": "sheep", "skis": "skis", "scissors": "scissors", "broccoli": "broccoli"}
 
 # vlm_json: one fixed structural schema (BoundedSchema), no free-text slot that could carry an instruction
 _OBJECT_ENUM = ["person", "dog", "cat", "car", "package", "bicycle", "bird", "none"]
@@ -187,49 +167,13 @@ def validate_json(obj: object, ref: str | None) -> tuple[dict, Meta]:
     return out, _meta(o, ref, cached=True)
 
 
-def validate_detections(items: object) -> list[tuple[str, float]]:
-    if not isinstance(items, list) or len(items) > 50:
-        raise Invalid("bad detections")
-    out = []
-    for d in items:
-        d = _closed(d, ("label", "conf", "bbox"))
-        label = _str(d["label"], _LABEL, 32, 1)
-        conf = float(_num(d["conf"], 0, 1))
-        bb = d["bbox"]
-        if not isinstance(bb, list) or len(bb) != 4:
-            raise Invalid("bad bbox")
-        for x in bb:
-            _num(x, 0, 1e9)
-        out.append((label, conf))
-    return out
-
-
-_DETECT_KEYS = ("detections", "image_width", "image_height", "model", "latency_ms", "queue_ms")
-
-
-def validate_detect(obj: object, ref: str | None) -> tuple[list[tuple[str, float]], Meta]:
-    o = _closed(obj, _DETECT_KEYS, ("image_ref",))
-    _num(o["image_width"], 1, 4096, True), _num(o["image_height"], 1, 4096, True)
-    _str(o["model"], _MODEL, 48, 1)
-    return validate_detections(o["detections"]), _meta(o, ref)
-
-
-def validate_snapshot(obj: object, source_id: str) -> tuple[list[tuple[str, float]], Meta]:
-    o = _closed(obj, ("source_id",) + _DETECT_KEYS + ("frame_age_ms",))
-    if _str(o["source_id"], _SOURCE_ID, 32, 1) != source_id:
-        raise Invalid("source mismatch")
-    _num(o["image_width"], 1, 4096, True), _num(o["image_height"], 1, 4096, True), _num(o["frame_age_ms"], 0, 60000)
-    _str(o["model"], _MODEL, 48, 1)
-    return validate_detections(o["detections"]), _meta(o, None)
-
-
 _HEALTH_BASE = ("ok", "service", "node", "contract_version", "mem_available_mb", "queue_depth", "busy")
 _NODE_NAME = re.compile(r"[a-z0-9-]{1,32}")
 _CONTRACT_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 
 
 def validate_health(obj: object, service: str, extra_required: tuple = ()) -> tuple[bool, float]:
-    """GET /health body (vision-node-internal.yaml / yolo-node-internal.yaml `Health`, both open/no-secret). Only `ok` and
+    """GET /health body (vision-node-internal.yaml `Health`, open/no-secret). Only `ok` and
     `mem_available_mb` are consumed; the rest is checked just enough to reject a response that is not this node's own."""
     o = _closed(obj, _HEALTH_BASE + extra_required, ("mock", "temp_c"))
     if o["service"] != service:
@@ -254,42 +198,6 @@ def validate_error(obj: object) -> str | None:
 
 
 # ------------------------------------------------------------------------------------------------ answer text (ours)
-def _plural(label: str, n: int) -> str:
-    if n == 1:
-        return label
-    if label in _PLURAL:
-        return _PLURAL[label]
-    return label + ("es" if label.endswith(("s", "sh", "ch", "x")) else "s")
-
-
-def _count_phrase(label: str, n: int) -> str:
-    return f"{n} {_plural(label, n)}"
-
-
-def question_targets(question: str) -> list[str]:
-    toks = normalise(question).split()
-    hits = (_TARGETS.get(t) or _TARGETS.get(t.rstrip("s")) for t in toks)      # "dogs" -> dog
-    return list(dict.fromkeys(h for h in hits if h))
-
-
-def detection_answer(question: str, dets: list[tuple[str, float]], min_conf: float = 0.25) -> str:
-    """Answer text from VALIDATED detections only. Labels outside the COCO table are counted as 'other objects', never echoed."""
-    known = Counter(l for l, c in dets if c >= min_conf and l in _COCO_SET)
-    other = sum(1 for l, c in dets if c >= min_conf and l not in _COCO_SET)
-    targets = question_targets(question)
-    if targets:
-        found = [(t, known[t]) for t in targets if known[t]]
-        if found:
-            return "Yes, I see " + " and ".join(_count_phrase(t, n) for t, n in found) + "."
-        return "No, I don't see " + " or ".join(("a " + t) if t != "person" else "a person" for t in targets) + "."
-    parts = [_count_phrase(l, n) for l, n in known.most_common(6)]
-    if other:
-        parts.append(_count_phrase("other object", other))
-    if not parts:
-        return "I don't see any objects."
-    return "I see " + (", ".join(parts[:-1]) + " and " + parts[-1] if len(parts) > 1 else parts[0]) + "."
-
-
 def _yesno_text(answer: str) -> str:
     return {"yes": "Yes.", "no": "No.", "unsure": "I'm not sure."}[answer]
 
@@ -326,15 +234,15 @@ class _NodeClient:
     name = "node"
     health_node = ""          # Availability node name this client's /health feeds (e.g. "pi-vision")
     service_name = ""         # `Health.service` const this node must echo
-    health_extra: tuple = ()  # Health fields required beyond the common base (schema differs vision vs yolo)
+    health_extra: tuple = ()  # Health fields required beyond the common base 
 
     def __init__(self, base_url: str, secret: str, timeout_s: float = 30.0, http: httpx.AsyncClient | None = None,
-                 ca_file: str | None = None, min_conf: float = 0.25) -> None:
+                 ca_file: str | None = None) -> None:
         self.contract_version: tuple | None = None                # from the last good /health, e.g. (1, 1, 0)
         if not secret:
             raise ValueError("a node secret is required")
         register_secret(secret)                                 # so the log redactor knows it even if it never came from a file
-        self._base, self._secret, self.timeout_s, self.min_conf = base_url.rstrip("/"), secret, float(timeout_s), min_conf
+        self._base, self._secret, self.timeout_s = base_url.rstrip("/"), secret, float(timeout_s)
         self._own = http is None
         self._http = http or httpx.AsyncClient(timeout=httpx.Timeout(timeout_s), verify=ca_file or True, follow_redirects=False)
 
@@ -459,9 +367,9 @@ def pick_snapshot_source(sources: tuple, role: str, scope: Scope, question: str)
 
 
 class VisionNodeClient(_NodeClient):
-    """pi-vision (port 8300): vlm_yesno, vlm_short, vlm_json and the YOLO fallback `yolo_pi` (POST /v1/detect)."""
+    """pi-vision (port 8300): vlm_yesno, vlm_short and vlm_json."""
     name = "vision"
-    SOURCES = frozenset({"vlm_yesno", "vlm_short", "vlm_json", "yolo_pi"})
+    SOURCES = frozenset({"vlm_yesno", "vlm_short", "vlm_json"})
     health_node, service_name, health_extra = "pi-vision", "vision-node", ("models",)
     SNAPSHOT_SOURCES = frozenset({"vlm_yesno", "vlm_short"})        # router sources served from a node-owned frame source
     SNAPSHOT_MIN_VERSION = (1, 1, 0)
@@ -523,45 +431,6 @@ class VisionNodeClient(_NodeClient):
         if source == "vlm_json":
             return await self._call(source, "/v1/vlm/json", {"question": q, "schema": JSON_SCHEMA, "max_tokens": 160, **base}, img,
                                     lambda o: _render(validate_json(o, img.ref), _json_text))
-        params = {"min_conf": self.min_conf, "max_detections": 20, **base}
-        return await self._call(source, "/v1/detect", params, img,
-                                lambda o: _render(validate_detect(o, img.ref), lambda d: detection_answer(q, d, self.min_conf)))
-
-
-class YoloNodeClient(_NodeClient):
-    """jetson-yolo (port 8400): yolo_jetson via POST /v1/detect (uploaded image) or /v1/detect/snapshot (the node's camera)."""
-    name = "yolo"
-    health_node, service_name, health_extra = "jetson-yolo", "yolo-node", ("engine_loaded", "sources_online")
-
-    def __init__(self, *a, snapshot_sources: list[dict] | tuple = (), **kw) -> None:
-        super().__init__(*a, **kw)
-        self.sources = make_snapshot_sources(snapshot_sources)
-
-    SNAPSHOT_SOURCES = frozenset({"yolo_jetson"})                   # router sources this client can serve from a camera
-
-    def supports(self, source: str) -> bool:
-        return source == "yolo_jetson"
-
-    def snapshot_source(self, role: str, scope: Scope, question: str) -> SnapshotRef | None:
-        return pick_snapshot_source(self.sources, role, scope, question)
-
-    async def answer(self, source: str, question: str, images: list) -> BackendAnswer:
-        if source != "yolo_jetson":
-            return BackendAnswer(False, reason="unsupported", busy=True)
-        q, img = _question(question), self._first_image(images)
-        snap = next((i for i in images if isinstance(i, SnapshotRef)), None) if img is None else None
-        if img is None and snap is None:
-            return BackendAnswer(False, reason="no_usable_image", busy=True)
-        if snap is not None:
-            if not _SOURCE_ID.fullmatch(snap.source_id) or snap.source_id not in {s.source_id for s in self.sources}:
-                return BackendAnswer(False, reason="unknown_source", busy=True)
-            params = {"source_id": snap.source_id, "min_conf": self.min_conf, "max_detections": 20, "timeout_ms": self.node_timeout_ms}
-            return await self._call(source, "/v1/detect/snapshot", params, None,
-                                    lambda o: _render(validate_snapshot(o, snap.source_id), lambda d: detection_answer(q, d, self.min_conf)),
-                                    snapshot=True)
-        params = {"min_conf": self.min_conf, "max_detections": 20, "image_ref": img.ref, "timeout_ms": self.node_timeout_ms}
-        return await self._call(source, "/v1/detect", params, img,
-                                lambda o: _render(validate_detect(o, img.ref), lambda d: detection_answer(q, d, self.min_conf)))
 
 
 # ------------------------------------------------------------------------------------------------ construction
@@ -569,7 +438,7 @@ def build_backends(nodes: dict, http: httpx.AsyncClient | None = None) -> list:
     """Clients for the nodes that are enabled in `SchedConfig.nodes` (all disabled by default). A secret file that cannot be
     read disables that node (perception is optional) and logs the node name only, never the path's content."""
     out: list = []
-    for key, cls in (("vision", VisionNodeClient), ("yolo", YoloNodeClient)):
+    for key, cls in (("vision", VisionNodeClient),):
         cfg = nodes.get(key) or {}
         if not cfg.get("enabled"):
             continue
@@ -579,7 +448,7 @@ def build_backends(nodes: dict, http: httpx.AsyncClient | None = None) -> list:
             log.error("node %s is enabled but its secret file cannot be read: node disabled", key)
             continue
         kw = {"snapshot_sources": cfg.get("snapshot_sources", [])}
-        out.append(cls(cfg["base_url"], secret, cfg.get("timeout_s", 30.0), http, cfg.get("ca_file"), cfg.get("min_conf", 0.25), **kw))
+        out.append(cls(cfg["base_url"], secret, cfg.get("timeout_s", 30.0), http, cfg.get("ca_file"), **kw))
     return out
 
 

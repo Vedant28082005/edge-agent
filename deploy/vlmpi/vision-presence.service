@@ -1,0 +1,20 @@
+# systemd USER unit. The presence node: asks vision-node about the livingroom source on a timer and reports a motion sensor to
+# the hub. Config ~/edge-vision/config/presence.json, MQTT credentials ~/edge-vision/creds/presence/. MemoryMax is [est].
+# It does not Require= vision-node: when that is down this node must keep running and report "offline" (unknown).
+[Unit]
+Description=vision presence node (hub motion sensor)
+After=vision-node.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/edge-vision/app
+Environment=PYTHONPATH=%h/edge-vision/app PYTHONDONTWRITEBYTECODE=1
+ExecStart=%h/edge-vision/venv/bin/python -m presence --config %h/edge-vision/config/presence.json --log-level WARNING
+Restart=on-failure
+RestartSec=10
+MemoryMax=150M
+NoNewPrivileges=true
+StandardOutput=null
+
+[Install]
+WantedBy=default.target

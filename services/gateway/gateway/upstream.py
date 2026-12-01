@@ -1,4 +1,4 @@
-"""HTTP clients for device-hub, agent, vision-node, yolo-node. Secrets are read from files and never logged."""
+"""HTTP clients for device-hub, agent, vision-node. Secrets are read from files and never logged."""
 from __future__ import annotations
 
 import logging

@@ -1,0 +1,11 @@
+{
+  "label": "presence-livingroom",
+  "broker_host": "REPLACE_WITH_BROKER_ADDRESS",
+  "broker_port": 8883,
+  "creds_dir": "__HOME__/edge-vision/creds/presence",
+  "vision_url": "http://__BIND__:8300",
+  "vision_secret_file": "__HOME__/edge-vision/secrets/presence.secret",
+  "source_id": "livingroom",
+  "poll_s": 45,
+  "contracts_dir": "__HOME__/edge-vision/app/contracts"
+}

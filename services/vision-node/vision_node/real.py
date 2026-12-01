@@ -1,4 +1,4 @@
-"""Real backends: llama-server (Qwen3-VL-2B + mmproj) and whisper.cpp server over LOOPBACK HTTP, YOLOv8n via ONNX Runtime.
+"""Real backends: llama-server (Qwen3-VL-2B + mmproj) and whisper.cpp server over LOOPBACK HTTP.
 UNVERIFIED against real servers in this session (no Pi, no models on the PC); the request shapes follow llama.cpp's
 OpenAI-compatible `/v1/chat/completions` (grammar / response_format) and whisper.cpp's `/inference`.
 Nothing here logs or stores content: errors are mapped to ApiError without the response body."""
@@ -9,15 +9,12 @@ import base64
 import io
 import json
 import logging
-import os
-from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import httpx
 
-from .backends import RawDetection, VlmText
+from .backends import VlmText
 from .errors import ApiError
-from .media import decode_rgb
 
 log = logging.getLogger("vision_node")
 
@@ -170,97 +167,4 @@ class WhisperStt:
         try:
             return str(r.json()["text"])
         except (ValueError, KeyError, TypeError):
-            raise ApiError("model_error")
-
-
-# COCO class table of YOLOv8n: labels come from this fixed table, never from the model output as text.
-COCO = ("person bicycle car motorcycle airplane bus train truck boat traffic_light fire_hydrant stop_sign parking_meter "
-        "bench bird cat dog horse sheep cow elephant bear zebra giraffe backpack umbrella handbag tie suitcase frisbee "
-        "skis snowboard sports_ball kite baseball_bat baseball_glove skateboard surfboard tennis_racket bottle wine_glass "
-        "cup fork knife spoon bowl banana apple sandwich orange broccoli carrot hot_dog pizza donut cake chair couch "
-        "potted_plant bed dining_table toilet tv laptop mouse remote keyboard cell_phone microwave oven toaster sink "
-        "refrigerator book clock vase scissors teddy_bear hair_drier toothbrush").split()
-COCO_LABELS = tuple(n.replace("_", " ") for n in COCO)
-
-
-def postprocess(out, scale: float, pad: tuple[float, float], width: int, height: int,
-                min_conf: float, max_det: int, iou: float = 0.45) -> list[RawDetection]:
-    """YOLOv8 output [1, 84, 8400] (cx, cy, w, h, 80 class scores) -> NMS'd detections in source-image pixels."""
-    import numpy as np
-    p = np.asarray(out)[0].T                       # [8400, 84]
-    cls_scores = p[:, 4:]
-    cls = cls_scores.argmax(axis=1)
-    conf = cls_scores.max(axis=1)
-    keep = conf >= min_conf
-    p, cls, conf = p[keep], cls[keep], conf[keep]
-    if len(conf) == 0:
-        return []
-    cx, cy, w, h = p[:, 0], p[:, 1], p[:, 2], p[:, 3]
-    x1 = (cx - w / 2 - pad[0]) / scale
-    y1 = (cy - h / 2 - pad[1]) / scale
-    x2 = (cx + w / 2 - pad[0]) / scale
-    y2 = (cy + h / 2 - pad[1]) / scale
-    x1, y1 = np.clip(x1, 0, width), np.clip(y1, 0, height)
-    x2, y2 = np.clip(x2, 0, width), np.clip(y2, 0, height)
-    order = conf.argsort()[::-1]
-    picked: list[int] = []
-    for i in order:                                 # class-aware greedy NMS
-        ok = True
-        for j in picked:
-            if cls[i] != cls[j]:
-                continue
-            iw = max(0.0, min(x2[i], x2[j]) - max(x1[i], x1[j]))
-            ih = max(0.0, min(y2[i], y2[j]) - max(y1[i], y1[j]))
-            inter = iw * ih
-            union = (x2[i] - x1[i]) * (y2[i] - y1[i]) + (x2[j] - x1[j]) * (y2[j] - y1[j]) - inter
-            if union > 0 and inter / union > iou:
-                ok = False
-                break
-        if ok:
-            picked.append(int(i))
-        if len(picked) >= max_det:
-            break
-    return [RawDetection(COCO_LABELS[int(cls[i])], float(conf[i]),
-                         (float(x1[i]), float(y1[i]), float(x2[i] - x1[i]), float(y2[i] - y1[i]))) for i in picked]
-
-
-class OnnxYolo:
-    """YOLOv8n through onnxruntime on the Pi's CPU. One worker thread: a cancelled (timed-out) inference keeps its
-    thread until it ends, and the next job queues behind it inside the executor, so two never run at once."""
-
-    def __init__(self, model_path: str, model_name: str = "yolov8n"):
-        self.model_name = model_name
-        self._path = model_path
-        self._session = None
-        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="yolo")
-
-    async def loaded(self) -> bool:
-        return os.path.isfile(self._path)
-
-    def _run(self, image: bytes, width: int, height: int, min_conf: float, max_det: int) -> list[RawDetection]:
-        import numpy as np
-        if self._session is None:
-            import onnxruntime as ort
-            so = ort.SessionOptions()
-            so.intra_op_num_threads = 3
-            self._session = ort.InferenceSession(self._path, so, providers=["CPUExecutionProvider"])
-        im = decode_rgb(image)
-        size = 640
-        scale = min(size / width, size / height)
-        nw, nh = max(1, round(width * scale)), max(1, round(height * scale))
-        im = im.resize((nw, nh))
-        canvas = np.full((size, size, 3), 114, dtype=np.uint8)
-        px, py = (size - nw) // 2, (size - nh) // 2
-        canvas[py:py + nh, px:px + nw] = np.asarray(im)
-        x = canvas.transpose(2, 0, 1)[None].astype(np.float32) / 255.0
-        out = self._session.run(None, {self._session.get_inputs()[0].name: x})[0]
-        return postprocess(out, scale, (px, py), width, height, min_conf, max_det)
-
-    async def detect(self, image, width, height, min_conf, max_detections):
-        loop = asyncio.get_running_loop()
-        try:
-            return await loop.run_in_executor(self._pool, self._run, image, width, height, min_conf, max_detections)
-        except ApiError:
-            raise
-        except Exception:  # noqa: BLE001
             raise ApiError("model_error")

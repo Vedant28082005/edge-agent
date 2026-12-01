@@ -1,10 +1,11 @@
-"""CLI:  python -m vision_node --config vision-node.json        (real: llama-server + whisper.cpp on loopback, ONNX YOLO)
+"""CLI:  python -m vision_node --config vision-node.json        (real: llama-server + whisper.cpp on loopback)
         python -m vision_node --mock --insecure-no-auth          (deterministic fake models, no network except 127.0.0.1)
 """
 from __future__ import annotations
 
 import argparse
 import logging
+from pathlib import Path
 import sys
 
 from .config import load_config
@@ -45,6 +46,20 @@ def main(argv: list[str] | None = None) -> int:
         log.warning("INSECURE: caller authentication is disabled (--insecure-no-auth, mock only)")
     else:
         auth = CallerAuth(cfg.verifier_file)        # refuses to start without a verifier
+    def extra_caller(path, name):
+        """A narrow second or third caller: optional; a bad verifier or one shared with another caller refuses to start."""
+        if auth is None or not path:
+            return None
+        if not Path(path).is_file():
+            log.warning("the %s verifier is configured but missing: that caller is disabled", name)
+            return None
+        return CallerAuth(path)
+
+    snapshot_auth = extra_caller(cfg.snapshot_verifier_file, "presence")
+    stt_auth = extra_caller(cfg.stt_verifier_file, "gateway")
+    callers = [c for c in (auth, snapshot_auth, stt_auth) if c is not None]
+    if any(a.same_secret_as(b) for i, a in enumerate(callers) for b in callers[i + 1:]):
+        raise SystemExit("vision-node: callers must not share a secret")
 
     contract = Contract(cfg.contracts_dir)
     if args.mock:
@@ -53,19 +68,16 @@ def main(argv: list[str] | None = None) -> int:
         be = mock_backends()
         if not cfg.whisper_enabled:                  # the mock honours the same switches as the real node (VLM-only runs)
             be.stt = DisabledBackend(cfg.whisper_model_name)
-        if not cfg.yolo_enabled:
-            be.detect = DisabledBackend(cfg.yolo_model_name)
-        app = create_app(cfg, be, contract=contract, auth=auth, sysinfo=MockSysInfo(), mock=True)
+        app = create_app(cfg, be, contract=contract, auth=auth, sysinfo=MockSysInfo(), mock=True,
+                         snapshot_auth=snapshot_auth, stt_auth=stt_auth)
         log.info("MOCK mode: deterministic fake models")
     else:
         from .backends import Backends, DisabledBackend
-        from .real import LlamaVlm, OnnxYolo, WhisperStt
+        from .real import LlamaVlm, WhisperStt
         be = Backends(LlamaVlm(cfg.llama_url, cfg.llama_model_name, cfg.vlm_max_side),
                       WhisperStt(cfg.whisper_url, cfg.whisper_model_name) if cfg.whisper_enabled
-                      else DisabledBackend(cfg.whisper_model_name),
-                      OnnxYolo(cfg.yolo_model_path, cfg.yolo_model_name) if cfg.yolo_enabled
-                      else DisabledBackend(cfg.yolo_model_name))
-        app = create_app(cfg, be, contract=contract, auth=auth)
+                      else DisabledBackend(cfg.whisper_model_name))
+        app = create_app(cfg, be, contract=contract, auth=auth, snapshot_auth=snapshot_auth, stt_auth=stt_auth)
 
     import uvicorn
     log.info("vision-node (contract %s) listening on http://%s:%d", contract.version, cfg.host, cfg.port)

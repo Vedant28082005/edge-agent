@@ -3,7 +3,7 @@
 HTTP on `127.0.0.1:8200` (loopback only). Event bus, registry-built prompt with a hard token budget and a stable cached
 prefix, planner + executor split, constrained decoding from the live registry, confirmation flow, SSE chat, SQLite
 persistence, and (S8) the scheduler in `agent/sched/` (below). **Not here:** memory extraction / persistent fact store,
-voice (S8c adds the real vision-node / yolo-node clients behind `PerceptionBackend`, disabled by default). Read first: `CLAUDE.md`, `contracts/mcp-tools.md` (v5), `contracts/agent-events.md` (v6),
+voice (S8c adds the real vision-node client behind `PerceptionBackend`, disabled by default). Read first: `CLAUDE.md`, `contracts/mcp-tools.md` (v5), `contracts/agent-events.md` (v6),
 `contracts/openapi/device-hub-internal.yaml` (1.1.0).
 
 ## Run (Windows, PowerShell 5.1)
@@ -71,8 +71,8 @@ All of it sits behind the five tools; nothing here can add one. Config: `AgentCo
 | Piece | File | Notes |
 |---|---|---|
 | Fast path | `resolver.py`, `text.py` | Deterministic: normalise, intent (on/off, set value, lock, open/close, scene), score every registry device by label/room/type/tag tokens (typo-tolerant), plan only if coverage x intent confidence >= `fast_threshold` (0.85) and the winner beats the runner-up by `fast_margin`; "all lights in X" groups (cap 8). Questions, negation, time/condition, compound and relative phrasing, unknown words ("kitchen fan" with no kitchen fan), out-of-range values fall through to the LLM. The resolver only sees the caller's scoped registry and scene list (`allowed_rooms`/`allowed_scenes`). Guests (S8b rule): `set_state` utterances are denied, scenes fall through. Execution = `Executor.run_calls`, the same path as an LLM plan |
-| Router | `router.py` | Perception questions: sensor (`read_sensor`), YOLO jetson/pi, VLM yes/no / short / JSON, LLM last. Cost table in config (`est`/`measured` flags), EWMA of observed latency, failure breaker (30 s), health gate (VLM < 400 MB, node down). Vision sources need a registered `PerceptionBackend` (below; the nodes are disabled by default, so by default they are skipped). A 429 `queue_full` is *busy*: the ladder moves up, no breaker, no EWMA sample |
-| Node clients | `nodes.py`, `images.py` | S8c. `VisionNodeClient` (vlm_yesno / vlm_short / vlm_json / `yolo_pi` fallback) and `YoloNodeClient` (`yolo_jetson`: upload or camera snapshot) per `vision-node-internal.yaml` / `yolo-node-internal.yaml` 1.0.0. Multipart upload of the caller's real image (first of up to 4; `InlineImage.ref` is mapped to the stricter `image_ref` pattern, bad characters become `_`, empty becomes `img<n>`), per-node `X-Service-Secret` read from its own file, timeouts, no redirects. Image bytes live in RAM for the turn (`ReqCtx.image_data`, dropped in `ChatService.on_user_message`), are never persisted or logged, and are excluded from `repr`. **All node output is untrusted**: responses are re-validated by hand against the closed contract schemas (any unknown field, bad type, range or character class drops the whole response and counts as a failure); YOLO answers are built in the client from validated detections using only COCO class names, never node text; `vlm_yesno` is `yes/no/unsure`; short/JSON text is shown as a quoted, labelled "unverified" data block. EWMA input = the node's `latency_ms - queue_ms` (round trip for cached answers). Snapshots (`/v1/detect/snapshot`, no image on the wire) only for admin/member, only for a configured camera whose room is in the caller's scope, never for guests; the question must name the room if more than one camera exists; any doubt means no snapshot |
+| Router | `router.py` | Perception questions: sensor (`read_sensor`), VLM yes/no / short / JSON, LLM last. Cost table in config (`est`/`measured` flags), EWMA of observed latency, failure breaker (30 s), health gate (VLM < 400 MB, node down). Vision sources need a registered `PerceptionBackend` (below; the nodes are disabled by default, so by default they are skipped). A 429 `queue_full` is *busy*: the ladder moves up, no breaker, no EWMA sample |
+| Node clients | `nodes.py`, `images.py` | S8c. `VisionNodeClient` (vlm_yesno / vlm_short / vlm_json: upload, or a snapshot of a node-owned frame source for yes/no and short). Every response is re-validated against the contract; 429 is busy, other failures trip the breaker. |
 | Constrained decoding | `grammar.py`, `llm.py` | `schema.build_plan_schema` -> `schema_to_gbnf`; `ConstraintCache` keyed on the hub's `registry_version` from `list_devices` (content hash of ids/capabilities/ranges/enums/rooms/scenes when the hub sends none), one entry per request scope; backends `json_schema` (response_format) or `gbnf` (grammar field) |
 | Prefix cache | `prefix.py`, `prompt.py` | Static prefix first, then history/summary/memories/current; `cache_prompt` + pinned `id_slot`; `PrefixTracker` records same-prefix and server `cache_n` per turn |
 | Memory | `memory.py` | Per-user window by token budget (+ the builder's 4-message cap), rolling summary with its own budget, deterministic summariser (hook for an idle LLM one); guests in-process only |
@@ -84,20 +84,16 @@ Perception nodes (`sched.nodes`, **all disabled by default**; unknown keys are r
 {"sched": {"nodes": {
   "vision": {"enabled": true, "base_url": "http://pi-vision:8300",
              "secret_file": "/etc/edge-agent/secrets/vision-node-api.secret", "timeout_s": 30,
-             "snapshot_sources": [{"source_id": "livingroom", "room": "Living room"}]},
-  "yolo":   {"enabled": true, "base_url": "http://jetson-yolo:8400",
-             "secret_file": "/etc/edge-agent/secrets/yolo-node-api.secret", "timeout_s": 10,
-             "snapshot_sources": [{"source_id": "cam0", "room": "Hall"}]}}}}
+             "snapshot_sources": [{"source_id": "livingroom", "room": "Living room"}]}}}}
 ```
 
 `base_url` is the node's Tailscale name (plain HTTP over WireGuard per the contracts; `https` + `ca_file` also accepted).
 `secret_file` is a path: one secret per node, mode 600, owned by the agent user, never in env/argv/logs. An enabled node whose
-secret cannot be read is skipped (logged by node name only). `min_conf` (0.05..1, default 0.25) sets the detection threshold.
-`snapshot_sources` (vision and yolo): which frame source or camera watches which room. With vision-node >= 1.1.0 a chat question such
-as "what do you see in the living room?" (`vlm_short`) or "is anyone in the living room?" (`vlm_yesno`, after `yolo_jetson` if a Jetson camera covers the
-room) is answered from the node's own source with NO upload: `POST /v1/vlm/snapshot`, role- and room-checked exactly like yolo snapshots
-(guests never; members only in their rooms; a named room selects the source, ambiguity means no snapshot; each ref is bound to the node
-that owns the source). A 1.0.0 vision node is detected from `/health` (or its 404) and used for uploads only.
+secret cannot be read is skipped (logged by node name only).
+`snapshot_sources` says which frame source watches which room. With vision-node >= 1.1.0 a chat question such as "what do you see in
+the living room?" (`vlm_short`) or "is anyone in the living room?" (`vlm_yesno`) is answered from the node's own source with NO
+upload: `POST /v1/vlm/snapshot`, role- and room-checked (guests never; members only in their rooms; a named room selects the source,
+ambiguity means no snapshot). A 1.0.0 vision node is detected from `/health` (or its 404) and used for uploads only.
 Tests: `tests/test_sched_nodes.py`, `tests/test_sched_vision_snapshot.py` (mock node servers answering with `contracts/samples/*`).
 
 Ablation: `fast_path`, `router`, `constrained_decoding`, `prefix_cache` in `sched` config or live with `POST /v1/runtime`
@@ -160,7 +156,7 @@ secret from the hub secret (`agent.secret`); neither works on the other API.
   at most 30 min old), else with nothing allowed.
 * **registry_version / scenes**: `list_devices` returns `registry_version` and a read-only `scenes` list; the grammar cache is keyed on the
   version (content hash when absent), scene names come from the list, the `scene_names` config key is retired (ignored if present).
-* **Routes**: SSE `final.route` is `fast|llm|sensor|yolo|vlm`; `vision` is legacy and never emitted. Traces carry the same values.
+* **Routes**: SSE `final.route` is `fast|llm|sensor|vlm`; `vision` is legacy and never emitted. Traces carry the same values.
 
 ## Route mode and reply policy (S14)
 

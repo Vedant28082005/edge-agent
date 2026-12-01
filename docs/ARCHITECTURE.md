@@ -1,8 +1,10 @@
-# Edge Agentic IoT Framework: Architecture and Build Plan (v6)
+# Edge Agentic IoT Framework: Architecture and Build Plan (v7)
 
 Minor project: LLM-based multimodal agentic AI framework for intelligent IoT systems (PDEU).
 
 Scenario: smart home. Everything runs on edge hardware; dev on PC, validate on ARM64.
+
+v7: multimodality is Qwen2.5-7B (text), Qwen3-VL-2B (vision) and whisper.cpp (speech).
 
 Labels: [measured] = measured on the real hardware. [est] = estimate, must be measured. [decision] = decided with the owner.
 
@@ -43,7 +45,7 @@ Device model is now node/endpoint. MQTT topics are per node. Added BLE provision
 6. **The LLM acts, the admin governs.** Runtime control tools are separate from management endpoints. Device-supplied text is untrusted data.
 7. **Raw frames and audio stay local.** Only text/JSON crosses between nodes, except uploads to the node that processes them. Temp media is deleted after use.
 8. **Everything has a mock mode** so each component builds and tests on the PC.
-9. **Graceful degradation.** Jetson down: still works. Vision Pi down: text and device control still work. LLM busy: fast path still works.
+9. **Graceful degradation.** Vision Pi down: text and device control still work. LLM busy: fast path still works.
 10. **Safety lives in the firmware too.** The hub is not the only safety layer.
 
 ---
@@ -54,11 +56,10 @@ Device model is now node/endpoint. MQTT topics are per node. Added BLE provision
 |---|---|---|
 | Pi 5 8GB | `pi-brain` | llama-server (Qwen2.5-7B Q4), **agent**, **device-hub** (registry, MCP server, MQTT bridge, dynsec client), **gateway** (auth, REST/WS, admin API, serves React build), mosquitto (TLS), SQLite |
 | Pi 5 4GB | `pi-vision` | **vision-node**: Qwen3-VL-2B (llama-server) + whisper.cpp server, one shared priority queue |
-| Jetson Nano 4GB (JetPack 4.6) | `jetson-yolo` | **yolo-node**: YOLOv8n TensorRT FP16, optional camera, frame-upload endpoint |
 | ESP32s | LAN only | lights, fans, sensors, relays, etc. |
 | Clients | tailnet | React dashboard (Chromium), Flutter Android app |
 
-Ports (proposal): mosquitto 8883 (TLS; 1883 disabled), llama-server 8080 (bound to the edge bridge host address `172.29.0.1`, so containers reach it as `host.docker.internal` and the LAN cannot), gateway 8000 (published on `127.0.0.1` only, HTTPS via `tailscale serve`), agent 8200 and device-hub 8100 (internal compose network only, not published), vision-node 8300, yolo-node 8400.
+Ports (proposal): mosquitto 8883 (TLS; 1883 disabled), llama-server 8080 (bound to the edge bridge host address `172.29.0.1`, so containers reach it as `host.docker.internal` and the LAN cannot), gateway 8000 (published on `127.0.0.1` only, HTTPS via `tailscale serve`), agent 8200 and device-hub 8100 (internal compose network only, not published), vision-node 8300.
 
 Process management: llama-server and the VLM/whisper servers native via systemd. Other services in docker compose (ARM64 images built with buildx).
 
@@ -78,8 +79,7 @@ Whisper runs on a different Pi from the 7B, so STT and LLM can overlap. Whisper 
    (admin + user) │   (auth,    │  │       │          └─ registry (SQLite)
                   │   /admin/*) │  │       └─ mosquitto (TLS + dynsec)
                   │             │  └─ llama-server (7B)
-                  │             ├──→ vision-node (pi-vision): /transcribe, /describe
-                  │             └──→ yolo-node (jetson): /detect, events over MQTT
+                  │             └──→ vision-node (pi-vision): /transcribe, /describe
                   └─ WS: live state, events, chat stream
 ```
 
@@ -128,7 +128,6 @@ Prefix `home/v1/`. Payloads JSON, UTF-8. MQTT `client_id` == MQTT `username` == 
 | `nodes/{id}/cmd` | hub→node | 1 | Command |
 | `nodes/{id}/ack` | node→hub | 1 | Command result |
 | `nodes/{id}/ota` | reserved | | Not implemented (D8) |
-| `perception/{node}/events` | node→agent | 1 | Detection/change events |
 | `services/{name}/health` | service→hub | 0, retained | CPU, MemAvailable, temp, queue depth |
 
 **announce (schema 2)**
@@ -172,8 +171,6 @@ Prefix `home/v1/`. Payloads JSON, UTF-8. MQTT `client_id` == MQTT `username` == 
 Commands are **desired-state, never toggles**, so retries are safe. Nodes keep the last 16 `cmd_id`s (count-based, no TTL, not persisted across reboot) and replay the cached ack for a repeat; the hub never reuses a `cmd_id` (UUIDv4). Nodes also accept `{"cmd_id": ..., "cmd": "identify", "duration_s": 10}` and `{"cmd_id": ..., "cmd": "unprovision"}` (wipe stored config, return to provisioning mode).
 
 **ack**: `{"cmd_id": "uuid", "ok": true, "endpoint": "ch1", "values": {...}, "error": null}`. The ack means "accepted, motion started"; `values` echo the accepted target and `state` reports actual progress. Capabilities that announce `settle_s` (required for `position`, 1..120 s) are verified by the hub: `set_state` returns `moving`, then state must converge (+/-2 for position) within `settle_s`, else an `action_settle_timeout` event. Capabilities without `settle_s` return `done`. The ack timeout stays 3 s. Nodes do not queue publishes while disconnected; an ack lost in an outage is covered by the ack timeout.
-
-**perception event**: `{"ts": ..., "node": "jetson-yolo", "source_id": "cam0", "kind": "detection_change", "detections": [{"label": "person", "conf": 0.81, "bbox": [x,y,w,h]}], "summary": "person appeared"}`
 
 ### 4.3 Firmware flow (identical on every board)
 
@@ -259,15 +256,9 @@ The LLM can **propose** a scene or automation as JSON, but it is saved only afte
 - `GET /health` → `{mem_available_mb, queue_depth, busy, temp_c, models}`.
 - One heavy job at a time, bounded queue (429 on overflow), `transcribe` has priority over `describe`, reject if MemAvailable < 400 MB, 25 s timeout → `{"error": "vision_unavailable"}`.
 
-**yolo-node (jetson :8400)**
-
-- `POST /detect` multipart `{image}` or `{source_id}` → `{detections, latency_ms}`. Works with no camera (uploaded or test images).
-- `GET /sources`, `POST /sources`, `GET /health`.
-- A camera source, if enabled, runs continuously and publishes events only on change (debounced, thresholded).
-
 ### 4.9 Image sources (camera optional)
 
-A source is `{source_id, type, location, node, online}`. Types: `upload` (always available), `usb`, `csi`, `rtsp`/`http_snapshot` (e.g. ESP32-CAM, phone), `folder_replay` (test images for evaluation and demos). Sources register in the registry. The agent exposes `describe_scene(question, source_id?)` and `detect_objects(source_id?)` only if at least one source is online or an image is attached to the current turn; otherwise it answers "no camera available". The camera can live on the Jetson or the vision Pi.
+A source is `{source_id, type, location, node, online}`. Types: `upload` (always available), `usb`, `csi`, `rtsp`/`http_snapshot` (e.g. ESP32-CAM, phone), `folder_replay` (test images for evaluation and demos). Sources register in the registry. The agent exposes `describe_scene(question, source_id?)` only if at least one source is online or an image is attached to the current turn; otherwise it answers "no camera available". The camera lives on the vision Pi.
 
 ### 4.10 Agent API (internal)
 
@@ -275,7 +266,7 @@ Spec: `contracts/openapi/agent-internal.yaml` (listens on 127.0.0.1:8200, gatewa
 
 ### 4.11 Gateway API (user-facing)
 
-REST: `/auth/login`, `/auth/refresh`, `/users` (admin), `/devices` (list; read-only for non-admins), `/devices/{endpoint_id}/set`, `/scenes` (CRUD per permissions) and `/scenes/{id}/run`, `/chat` (SSE), `/voice`, `/images`, `/memory` (the caller's own), `/system/health`, plus `/admin/*` (4.6). WebSocket `/ws`: live state, perception events, notifications, async results.
+REST: `/auth/login`, `/auth/refresh`, `/users` (admin), `/devices` (list; read-only for non-admins), `/devices/{endpoint_id}/set`, `/scenes` (CRUD per permissions) and `/scenes/{id}/run`, `/chat` (SSE), `/voice`, `/images`, `/memory` (the caller's own), `/system/health`, plus `/admin/*` (4.6). WebSocket `/ws`: live state, notifications, async results.
 
 Auth: JWT (access + refresh), argon2 password hashes, roles `admin` | `member` | `guest` (guest: reads state in assigned rooms and runs assigned scenes; cannot call `POST /devices/{id}/set` and never obtains a `risk: confirm` confirmation). Per-user conversations and memory. Tailnet-only exposure plus Tailscale ACLs. Audit log for admin and device actions.
 
@@ -286,7 +277,7 @@ Auth: JWT (access + refresh), argon2 password hashes, roles `admin` | `member` |
 | Need | Route | Expected cost |
 |---|---|---|
 | Plain device command or scene ("turn off bedroom light", "good night") | **Fast path**: rule/grammar intent parser + fuzzy match (e.g. rapidfuzz) on aliases/rooms/types → validated `set_state` / `run_scene` | milliseconds [est] |
-| Person/object presence | YOLO | ~94 ms on Pi [measured]; Jetson not yet measured |
+| Person presence | VLM `yesno` on a frame (snapshot or upload); the presence node turns it into a motion sensor | ~3.5 s [measured] |
 | Numeric state | `read_sensor` | ms |
 | Yes/no visual question | VLM `yesno` | ~2.4 s [measured] |
 | Open visual question | VLM `short` | ~5.5 s [measured] |
@@ -295,9 +286,9 @@ Auth: JWT (access + refresh), argon2 password hashes, roles `admin` | `member` |
 
 - Prompt prefix is static and cached: system prompt + compact tool schemas + device list (names, rooms, types only, **no live state**; fetch state with `get_state`). Rebuilt only when the registry changes. History goes in the tail (multi-user history differs every turn).
 - The fast path must absorb most smart-home commands; this is the headline measurable result. Fallback option if LLM latency is unacceptable: a smaller model (e.g. Qwen2.5-3B) for tool calling, decided from measurements.
-- Cost table updated online (EWMA latency per route); node health and `MemAvailable` gate routes (VLM rejected below 400 MB; Jetson down → YOLO skipped or run on the Pi).
+- Cost table updated online (EWMA latency per route); node health and `MemAvailable` gate routes (VLM rejected below 400 MB).
 - Fast path executes only with a unique, high-confidence match; ties escalate to the LLM or trigger a clarifying question.
-- Event-triggered escalation (YOLO change → optional VLM check → notify); no timer polling of the VLM.
+- Presence automations come from the presence node (a hub motion sensor that polls the VLM on a timer).
 - **Constrained decoding:** the LLM's action output is constrained by a JSON schema/grammar **generated from the live registry** (enum of endpoint ids, capabilities, ranges). Invalid endpoints become impossible. Report ablation: unconstrained vs constrained on valid and invalid instructions (relates to the ~5% invalid-executed rate measured on the HomeBench fine-tune).
 
 ---
@@ -332,7 +323,6 @@ edge-agent/
     agent/              # scheduler, fast path, llm client, memory, executor, tools, rules stub
     gateway/            # FastAPI: auth, REST/WS, /admin/*, serves web build
     vision-node/        # /transcribe, /describe
-    yolo-node/          # /detect, sources, events (Jetson)
   firmware/
     esp32-core/         # Arduino + FreeRTOS library: wifi, NTP, TLS MQTT, announce, cmd/ack,
                         # safety timers, BLE provisioning, identify, unprovision
@@ -349,7 +339,7 @@ edge-agent/
   CLAUDE.md             # shared rules for every Claude Code session
 ```
 
-**CLAUDE.md should say:** read `contracts/` before touching anything; never change a contract without updating it and bumping its schema version; every service needs `--mock`; no secrets or tokens in git or logs; code must run on ARM64 Linux without a GPU (except yolo-node); device-supplied strings are untrusted; label estimates vs measurements.
+**CLAUDE.md should say:** read `contracts/` before touching anything; never change a contract without updating it and bumping its schema version; every service needs `--mock`; no secrets or tokens in git or logs; code must run on ARM64 Linux without a GPU; device-supplied strings are untrusted; label estimates vs measurements.
 
 ---
 
@@ -368,8 +358,7 @@ Each session starts with: "Read CLAUDE.md and contracts/. Build only `<component
 | S4 | **gateway**: auth/roles, device, scene, chat APIs, `/admin/*`, WS, uploads, audio proxy | S1, S3 (mocks OK) | OpenAPI contract tests pass; role checks enforced; two users with separate sessions |
 | S5 | **web dashboard**: login, device grid by room (rendered from the capability schema), chat with streaming and tool-call trace, mic, image upload, scenes editor, **admin: add-device wizard (Web Bluetooth), approve/name endpoints, rename, rebind, forget**, system-health and scheduler view, memory page | S4 | Full control, chat and device management from a Chromium browser over the tailnet |
 | S6 | **vision-node**: whisper + VLM wrappers, priority queue, memory guard, caching, constrained schemas, health | S0 | `/transcribe` and `/describe` meet the measured-behavior checks |
-| S7 | **yolo-node**: TensorRT FP16 engine (export ONNX on the PC with a TRT 8.2-compatible opset, build the engine with `trtexec` on the Jetson), `/detect`, sources abstraction, change-event publisher | S0 | `/detect` works with no camera; events publish with a camera; latency/RAM/power measured |
-| S8 | **scheduler + fast path + memory** (inside `agent`): intent parser, fuzzy matcher, cost table, routing, async vision, event escalation, memory extraction; then agentic extras (section 9) | S3, S6, S7 | Routing decisions visible in the dashboard; ablations runnable |
+| S8 | **scheduler + fast path + memory** (inside `agent`): intent parser, fuzzy matcher, cost table, routing, async vision, event escalation, memory extraction; then agentic extras (section 9) | S3, S6 | Routing decisions visible in the dashboard; ablations runnable |
 | S9 | **Flutter app**: login, device control, chat, push-to-talk, image upload, scenes, **admin add-device wizard (BLE via `flutter_blue_plus`)**, live state, notifications | S4, S2b | Same features as web, plus reliable BLE provisioning on Android |
 | S10 | **eval harness + report tables** | all | One command produces the tables in section 10 |
 
@@ -393,7 +382,7 @@ Parallelism: after S0 run S1, S2a, S2c, S6, S7 in parallel; S2b starts with its 
 
 1. **Compiled automations:** the LLM turns a sentence into a trigger → condition → actions rule (same action format as scenes); the rules engine runs it with no LLM at runtime. Saved only after user approval.
 2. **Multi-step goals:** one constrained-JSON plan (≤4 steps), run through the existing executor, replan once on failure.
-3. **Proactive perception:** YOLO change → VLM check → notify or act.
+3. **Proactive vision:** presence sensor change → VLM check → notify or act.
 4. **Routine mining:** propose automations from repeated patterns in the action log (optional).
 
 Autonomy: low risk and high confidence acts and notifies; medium or ambiguous asks first; `risk: confirm` always asks the user who is interacting (never auto-retried); proactive and automation-triggered actions on `risk: confirm` endpoints never prompt and only notify. Proactive actions are rate-limited, undoable where possible and always logged with a reason. With only v1 built, describe the system as an LLM-driven multimodal control framework with an agent loop; with closed-loop verification and compiled automations the "agentic" claim is stronger.
@@ -407,7 +396,7 @@ Autonomy: low risk and high confidence acts and notifies; medium or ambiguous as
 | P0 | days 1-3 | Contracts frozen; Tailscale, TLS broker with dynsec, repo up; BLE + TLS/NTP spike |
 | P1 | 1-2 | Device layer: device-hub, firmware core, simulator, one real node provisioned over BLE |
 | P2 | 2-3 | **First demo:** text in the dashboard → LLM → real device |
-| P3 | 3-5 | Voice, vision node, YOLO on Jetson (with and without camera); measure LLM latency, decide 7B vs 3B |
+| P3 | 3-5 | Voice, vision node (with and without camera); measure LLM latency, decide 7B vs 3B |
 | P4 | 4-6 | Scheduler, fast path, scenes, async vision, events, memory, multi-user |
 | P5 | 5-7 | Flutter app, dashboard polish, admin flows, agentic extras |
 | P6 | 6-8 | Evaluation, enclosure thermals re-check, report |
@@ -418,8 +407,8 @@ Autonomy: low risk and high confidence acts and notifies; medium or ambiguous as
 2. Constrained decoding: VLM JSON validity 0% → 30/30 [measured on PC; repeat on the Pi]; LLM actions unconstrained vs registry-constrained (invalid-endpoint execution rate).
 3. Fast path vs LLM path latency and accuracy.
 4. STT: whisper base.en on the Pi (latency, intent accuracy) with real mic and Android recordings, vocabulary prompt and `-ac 512` variants.
-5. Vision: VLM and YOLO on real camera images (LED, meter, switchboard, lights on/off); Jetson vs Pi YOLO latency.
-6. System: RAM (MemAvailable), CPU, temperature and power per node; behavior with no camera, Jetson off, vision Pi off, device removed mid-run.
+5. Vision: VLM on real camera images (LED, meter, switchboard, lights on/off); yes/no, short and JSON latency.
+6. System: RAM (MemAvailable), CPU, temperature and power per node; behavior with no camera, vision Pi off, device removed mid-run.
 7. Modularity: provision, rename and forget a device live with no restart or code change; forget really cuts off MQTT access; scene with selector picks up a new light automatically.
 8. Security checks: a node cannot publish to another node's topics; a revoked node cannot reconnect; the LLM cannot call any admin operation.
 
@@ -438,7 +427,6 @@ Autonomy: low risk and high confidence acts and notifies; medium or ambiguous as
 | Mosquitto dynsec adds an admin-plugin dependency | Hub wraps it in one module with tests; spike it in P0 |
 | Whisper and VLM contend on the 4GB Pi | Priority queue; re-measure together; MemAvailable guard |
 | Pi VLM thermals (78-80 °C stock fan [measured]) | Re-check in the final enclosure; add a heatsink/fan |
-| Jetson software is old (py3.6, TRT 8.2), 16 GB eMMC | Build the engine with `trtexec`; keep the service light or use an L4T container; models/logs on the 128 GB SD card |
 | ESP32 Wi-Fi drops | FreeRTOS reconnect task with backoff, LWT, retained state, ack timeouts |
 | Unsafe actions | Registry validation, `risk: confirm`, roles, firmware-side safety (boot/failsafe/max_on), audit log |
 | Prompt injection through device-supplied text | Names and rooms are admin-set; device strings sanitized and never placed raw in prompts |

@@ -273,23 +273,23 @@ async def test_image_only_turn_falls_back_when_no_vision_node_is_enabled(tmp_pat
 async def test_a_registered_vision_backend_is_used_for_presence_and_costed(tmp_path):
     from agent.sched.router import BackendAnswer
 
-    class Yolo:
+    class Vlm:
         def supports(self, s):
-            return s == "yolo_pi"
+            return s == "vlm_yesno"
 
         async def answer(self, s, q, images):
             return BackendAnswer(True, "Yes, one person.", 120.0)
 
     e = await fast_env(tmp_path)
     try:
-        e.agent.sched.router.avail.register(Yolo())
+        e.agent.sched.router.avail.register(Vlm())
         # images are validated and dropped at the API layer, so only their COUNT reaches the turn (contract gap)
         ctx = e.agent.new_request("alice", "s1", "is there a person at the door?", images=1)
         ev = await collect(ctx)
-        assert one(ev, "final")["route"] == "yolo" and "one person" in one(ev, "final")["text"].lower()
+        assert one(ev, "final")["route"] == "vlm" and "one person" in one(ev, "final")["text"].lower()
         t = last_trace(e)
-        assert t["route"] == "yolo" and t["source"] == "yolo_pi" and e.llm.requests == []
-        assert e.agent.sched.stats()["costs"]["yolo_pi"]["ms"] == 120.0
+        assert t["route"] == "vlm" and t["source"] == "vlm_yesno" and e.llm.requests == []
+        assert e.agent.sched.stats()["costs"]["vlm_yesno"]["ms"] == 120.0
     finally:
         await e.close()
 

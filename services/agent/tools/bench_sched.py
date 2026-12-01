@@ -4,7 +4,7 @@ Everything except the model and the vision services is real: the Agent, the exec
 the fake hub (in-process, loopback). The slow parts are simulated on a virtual clock (nothing sleeps):
 
     LLM turn   = (prompt tokens - prefix-cached tokens) / 9 tok/s  +  generated tokens / 2 tok/s      [est]
-    YOLO       = 94 ms, VLM yes/no = 2.4 s, VLM bounded JSON = 13.5 s                                  [est]
+    VLM yes/no = 2.4 s, VLM bounded JSON = 13.5 s                                  [est]
 
 The 9 tok/s prefill and 2 tok/s generation are the Pi 5 figures quoted in docs/ARCHITECTURE.md section 5; the vision
 latencies are the router's seed table. So every latency printed here is `real PC wall time + simulated time` and is a
@@ -34,7 +34,7 @@ from agent.service import Agent  # noqa: E402
 
 SECRET = "bench-agent-secret-0123456789"
 PREFILL_TOK_S, GEN_TOK_S = 9.0, 2.0                           # [est] ARCHITECTURE section 5
-VISION_MS = {"yolo_jetson": 94.0, "yolo_pi": 94.0, "vlm_yesno": 2400.0, "vlm_short": 5500.0, "vlm_json": 13500.0}   # [est]
+VISION_MS = {"vlm_yesno": 2400.0, "vlm_short": 5500.0, "vlm_json": 13500.0}   # [est]
 
 # (utterance, kind, images)
 CORPUS: list[tuple[str, str, int]] = (
@@ -158,7 +158,7 @@ def fmt_ms(ms: float) -> str:
 
 def report(results: list[dict]) -> str:
     out = []
-    routes = ["fast", "sensor", "yolo", "vlm", "llm", "denied"]
+    routes = ["fast", "sensor", "vlm", "llm", "denied"]
     out.append("Per-route latency (ms, total = real PC time + simulated) [sim; seeds are est]")
     out.append(f"{'config':<22}{'route':<8}{'n':>4}{'mean':>11}{'p50':>11}{'p95':>11}{'ms real':>9}")
     for r in results:

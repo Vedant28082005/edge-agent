@@ -113,7 +113,7 @@ async def test_every_input_kind_is_an_event(env):
     env.agent.bus.subscribe("*", lambda ev: _rec(kinds, ev), "probe")
     await env.chat("turn on the bedroom fan")
     env.fake.registry_changed("patch", ["ep_a1000002"])
-    env.agent.bus.publish(Event("perception", {"kind": "detection_change"}, source="yolo"))
+    env.agent.bus.publish(Event("perception", {"kind": "scene_change"}, source="vision"))
     env.agent.bus.publish(Event("node_health", {"service": "vision-node"}, source="mqtt"))
     for _ in range(50):
         await asyncio.sleep(0.05)

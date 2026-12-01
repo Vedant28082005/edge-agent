@@ -74,6 +74,13 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
   return (await res.json()) as T;
 }
 
+// Multipart upload (the browser sets the boundary), with the same auth, refresh and error handling as `api`.
+export async function apiForm<T>(path: string, form: FormData): Promise<T> {
+  const res = await rawFetch(path, { method: "POST", body: form });
+  if (!res.ok) throw await parseError(res);
+  return (await res.json()) as T;
+}
+
 export async function login(username: string, password: string): Promise<void> {
   const res = await fetch("/auth/login", {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username, password }),

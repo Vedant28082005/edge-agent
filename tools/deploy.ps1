@@ -1,9 +1,9 @@
 <#
 .SYNOPSIS
   Copies the repo pieces a node needs to it over ssh/scp and (optionally) restarts its compose stack.
-  Targets: brain (pi-brain), vision (pi-vision), jetson (jetson-yolo). Hosts/users in tools\nodes.psd1.
+  Targets: brain (pi-brain), vision (pi-vision). Hosts/users in tools\nodes.psd1.
 .PARAMETER Target
-  brain | vision | jetson
+  brain | vision
 .PARAMETER Images
   brain and vision: copy the arm64 image tarballs built by `tools\build-images.ps1 -Save` (deploy\dist) to the node,
   `docker load` them, tag them edge-agent/<svc>:<Tag> and delete the tarballs. Nothing is built or pulled on the Pi.
@@ -15,7 +15,7 @@
   Print what would be copied/run without touching the network.
 .NOTES
   Routine deploys need NO root and carry NO secrets. They copy only code and non-secret config:
-  contracts/, services/<name>/ (vision/jetson), and for brain deploy/compose.yml, mosquitto.conf, the role template,
+  contracts/, services/vision-node/ (vision), and for brain deploy/compose.yml, mosquitto.conf, the role template,
   the chrony config, deploy/config (non-secret service JSON), deploy/systemd (llama-server unit + env TEMPLATE) and
   tools/setup-pi-brain.sh. The brain's three services ship as images (-Images), not as source.
 
@@ -23,7 +23,7 @@
   (see deploy/README.md, "One-time Pi setup"). This script never copies certs, keys, .env or credentials.
 #>
 param(
-    [Parameter(Mandatory)][ValidateSet('brain', 'vision', 'jetson')][string]$Target,
+    [Parameter(Mandatory)][ValidateSet('brain', 'vision')][string]$Target,
     [switch]$Images,
     [ValidatePattern('^[A-Za-z0-9_.-]{1,40}$')][string]$Tag = 'dev',
     [switch]$Up,
@@ -37,7 +37,7 @@ $dest = "$($n.User)@$($n.Host)"
 $remote = $n.Dir
 
 # What goes where (relative to repo root). Nothing secret is in this list.
-$services = @{ brain = @(); vision = @('vision-node'); jetson = @('yolo-node') }   # brain services are images, see -Images
+$services = @{ brain = @(); vision = @('vision-node') }   # brain services are images, see -Images
 $imageSets = @{ brain = @('device-hub', 'gateway', 'agent'); vision = @('vision-node') }
 if ($Images -and -not $imageSets.ContainsKey($Target)) { throw '-Images applies to the brain and vision targets only' }
 $items = @('contracts')
@@ -95,10 +95,8 @@ if ($Images) {
 if ($Up) {
     if ($Target -eq 'brain') {
         Invoke-Native 'ssh' @($dest, "cd $remote/deploy && EDGE_TAG=$Tag docker compose up -d --remove-orphans")
-    } elseif ($Target -eq 'vision') {
-        Invoke-Native 'ssh' @($dest, "cd $remote/deploy && EDGE_TAG=$Tag docker compose -f compose.vision.yml up -d --remove-orphans")
     } else {
-        Invoke-Native 'ssh' @($dest, "cd $remote/services/$($services[$Target][0]) && docker compose up -d")
+        Invoke-Native 'ssh' @($dest, "cd $remote/deploy && EDGE_TAG=$Tag docker compose -f compose.vision.yml up -d --remove-orphans")
     }
 }
 Write-Host 'Done.'

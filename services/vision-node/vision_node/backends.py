@@ -1,4 +1,4 @@
-"""Backend interfaces and the mock implementations. The app never talks to llama-server, whisper.cpp or ONNX directly:
+"""Backend interfaces and the mock implementations. The app never talks to llama-server or whisper.cpp directly:
 it sees only these protocols, so tests (and `--mock`) run on a PC with no model.
 
 Contract for implementations: raw model output only (the app sanitises, validates and closes it); raise ApiError for
@@ -21,13 +21,6 @@ class VlmText:
     truncated: bool = False          # generation stopped at max_tokens
 
 
-@dataclass
-class RawDetection:
-    label: str
-    conf: float
-    bbox: tuple[float, float, float, float]   # x, y, w, h in pixels of the submitted image
-
-
 class VlmBackend(Protocol):
     model_name: str
 
@@ -44,13 +37,6 @@ class SttBackend(Protocol):
     async def transcribe(self, wav16k: bytes) -> str: ...
 
 
-class DetectBackend(Protocol):
-    model_name: str
-
-    async def loaded(self) -> bool: ...
-    async def detect(self, image: bytes, width: int, height: int, min_conf: float, max_detections: int) -> list[RawDetection]: ...
-
-
 class DisabledBackend:
     """Stands in for a backend this node does not run (config `enabled: false`). Every operation is 503
     `vision_unavailable`, and /health leaves it out and does not count it in `ok`."""
@@ -65,15 +51,11 @@ class DisabledBackend:
     async def transcribe(self, wav16k: bytes) -> str:
         raise ApiError("vision_unavailable")
 
-    async def detect(self, image: bytes, width: int, height: int, min_conf: float, max_detections: int) -> list:
-        raise ApiError("vision_unavailable")
-
 
 @dataclass
 class Backends:
     vlm: VlmBackend
     stt: SttBackend
-    detect: DetectBackend
 
 
 # ------------------------------------------------------------------------------------------------------ mocks
@@ -159,27 +141,5 @@ class MockStt:
         return self.out(wav16k) if callable(self.out) else self.out
 
 
-class MockDetect:
-    model_name = "yolov8n"
-
-    def __init__(self):
-        self.is_loaded = True
-        self.delay = 0.0
-        self.out: Any = None
-        self.calls = 0
-
-    async def loaded(self) -> bool:
-        return self.is_loaded
-
-    async def detect(self, image, width, height, min_conf, max_detections):
-        self.calls += 1
-        if self.delay:
-            await asyncio.sleep(self.delay)
-        if self.out is not None:
-            return self.out
-        return [RawDetection("person", 0.62, (width * 0.1, height * 0.1, width * 0.3, height * 0.6)),
-                RawDetection("cup", 0.91, (width * 0.5, height * 0.5, width * 0.1, height * 0.1))]
-
-
 def mock_backends() -> Backends:
-    return Backends(MockVlm(), MockStt(), MockDetect())
+    return Backends(MockVlm(), MockStt())

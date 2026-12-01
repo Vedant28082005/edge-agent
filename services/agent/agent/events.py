@@ -1,4 +1,4 @@
-"""Internal event bus. Every input is an Event: user message, hub events, perception events, node health.
+"""Internal event bus. Every input is an Event: user message, hub events, node health.
 v1 reacts to user messages (chat) and keeps the registry/settle subscribers; more subscribers can be added later
 (`bus.subscribe`). Handlers run as their own tasks so a slow one (a whole LLM turn) never blocks dispatch."""
 from __future__ import annotations
@@ -19,7 +19,6 @@ HUB_NODE_STATUS = "hub.node_status"
 HUB_STATE = "hub.state"
 HUB_SETTLED = "hub.action_settled"
 HUB_SETTLE_TIMEOUT = "hub.action_settle_timeout"
-PERCEPTION = "perception"          # reserved: published by S8 when yolo/vision events arrive
 NODE_HEALTH = "node_health"        # reserved: services/{name}/health
 
 

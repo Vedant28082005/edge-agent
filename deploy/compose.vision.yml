@@ -36,4 +36,3 @@ services:
       - ${CONFIG_DIR:-/etc/edge-agent/config}/vision-node.json:/etc/edge-agent/config/vision-node.json:ro
       # the verifier of the agent's vision-node-api secret (a hash; the node holds no secret and no other caller's verifier):
       - ${SECRETS_DIR:-/etc/edge-agent/secrets}/verifiers:/etc/edge-agent/secrets/verifiers:ro
-      - ${MODELS_DIR:-/var/lib/edge-agent/models}/yolov8n.onnx:/var/lib/edge-agent/models/yolov8n.onnx:ro

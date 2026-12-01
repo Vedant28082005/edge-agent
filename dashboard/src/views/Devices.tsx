@@ -135,12 +135,14 @@ function CapControl({ ep, cap, hubDown }: { ep: Endpoint; cap: Capability; hubDo
   };
 
   const unit = cap.unit ? ` ${cap.unit}` : "";
+  // A sensor of an offline device has no current value: the last one must never be shown as if it were.
+  const readout = unknownReading(ep, cap, hubDown) ? UNKNOWN : cur == null ? "—" : `${String(cur)}${cap.kind === "sensor" ? unit : ""}`;
   let control: React.ReactNode;
   // Guests never see a control that won't work for them: read-only state text only, no switch/select/slider/input.
   if (guest) {
-    control = <span className="readout">{cur == null ? "—" : `${String(cur)}${cap.kind === "sensor" ? unit : ""}`}</span>;
+    control = <span className="readout">{readout}</span>;
   } else if (cap.kind === "sensor") {
-    control = <span className="readout">{cur == null ? "—" : `${String(cur)}${unit}`}</span>;
+    control = <span className="readout">{readout}</span>;
   } else if (cap.type === "bool") {
     const on = want ?? cur === true;
     control = (
@@ -246,13 +248,17 @@ export function LockCard({ ep, hubDown = false }: { ep: Endpoint; hubDown?: bool
 
 type Reading = { label: string; value: string };
 
+const UNKNOWN = "unknown";
+const unknownReading = (e: Endpoint, c: Capability, hubDown: boolean) => c.kind === "sensor" && (!e.online || hubDown);
+
 // Room readings strip: sensors, AC target, blind position — 1 to 4 values, generic across endpoint types.
-function roomReadings(eps: Endpoint[]): Reading[] {
+function roomReadings(eps: Endpoint[], hubDown: boolean): Reading[] {
   const out: Reading[] = [];
   for (const e of eps) {
     for (const c of e.capabilities) {
       if (out.length >= 4) break;
       const v = e.state?.[c.id];
+      if (unknownReading(e, c, hubDown)) { out.push({ label: e.name, value: UNKNOWN }); continue; }
       if (v == null) continue;
       if (c.kind === "sensor") out.push({ label: e.name, value: `${String(v)}${c.unit ? ` ${c.unit}` : ""}` });
       else if (e.type === "cover" && c.id === "position") out.push({ label: e.name, value: `${String(v)}${c.unit ?? "%"}` });
@@ -262,8 +268,8 @@ function roomReadings(eps: Endpoint[]): Reading[] {
   return out.slice(0, 4);
 }
 
-function ReadingsStrip({ eps }: { eps: Endpoint[] }) {
-  const readings = roomReadings(eps);
+function ReadingsStrip({ eps, hubDown }: { eps: Endpoint[]; hubDown: boolean }) {
+  const readings = roomReadings(eps, hubDown);
   if (!readings.length) return null;
   return (
     <div className="readings-strip" aria-label="Room readings">
@@ -331,7 +337,7 @@ export function Devices() {
             {activeRoom && (
               <div>
                 <h3 className="room-name">{activeRoom}</h3>
-                <ReadingsStrip eps={roomEps} />
+                <ReadingsStrip eps={roomEps} hubDown={hubDown} />
                 <div className="grid">
                   {roomEps.map((e) => (e.type === "lock" ? <LockCard key={e.endpoint_id} ep={e} hubDown={hubDown} /> : <EndpointCard key={e.endpoint_id} ep={e} hubDown={hubDown} />))}
                 </div>

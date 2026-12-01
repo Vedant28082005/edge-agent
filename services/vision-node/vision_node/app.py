@@ -11,7 +11,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import re
 import time
 from typing import Any, Awaitable, Callable
 
@@ -35,7 +34,6 @@ from .sysinfo import ProcSysInfo
 
 log = logging.getLogger("vision_node")
 
-_LABEL_OK = re.compile(r"[A-Za-z0-9 _-]{1,32}")
 BODY_READ_S = 20.0
 _YESNO = {"yes", "no", "unsure"}
 
@@ -46,8 +44,11 @@ def _no_const(_c: str) -> Any:
 
 class VisionApp:
     def __init__(self, cfg: Config, backends: Backends, contract: Contract, auth: CallerAuth | None,
-                 sysinfo=None, mock: bool = False, clock: Callable[[], float] = time.monotonic):
+                 sysinfo=None, mock: bool = False, clock: Callable[[], float] = time.monotonic,
+                 snapshot_auth: CallerAuth | None = None, stt_auth: CallerAuth | None = None):
         self.cfg, self.b, self.contract, self.auth, self.mock = cfg, backends, contract, auth, mock
+        self.snapshot_auth = snapshot_auth       # the presence node: POST /v1/vlm/snapshot with mode yesno, nothing else
+        self.stt_auth = stt_auth                 # the gateway: POST /v1/stt, nothing else
         self.sys = sysinfo or ProcSysInfo()
         self.sched = Scheduler(max_waiting=cfg.max_waiting)
         self.cache = AnswerCache(ttl_s=cfg.cache_ttl_s)
@@ -65,14 +66,23 @@ class VisionApp:
             Route("/v1/vlm/json", self._op("vlm_json", self.vlm_json), methods=post),
             Route("/v1/vlm/snapshot", self._op("vlm_snapshot", self.vlm_snapshot, json_body=True), methods=post),
             Route("/v1/stt", self._op("stt", self.stt), methods=post),
-            Route("/v1/detect", self._op("detect", self.detect), methods=post),
             Route("/{path:path}", self._unknown, methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]),
         ]
         return Starlette(routes=routes)
 
-    def _authed(self, request: Request) -> None:
-        if self.auth is not None and not self.auth.check(request.headers.get("x-service-secret")):
-            raise ApiError("unauthorized")
+    def _authed(self, request: Request, op: str = "") -> str:
+        """Returns the caller: "agent" (every operation), "presence" (only the snapshot operation; vlm_snapshot further
+        limits it to mode yesno) or "gateway" (only speech to text). Anything else is 401."""
+        if self.auth is None:
+            return "agent"
+        presented = request.headers.get("x-service-secret")
+        if self.auth.check(presented):
+            return "agent"
+        if op == "vlm_snapshot" and self.snapshot_auth is not None and self.snapshot_auth.check(presented):
+            return "presence"
+        if op == "stt" and self.stt_auth is not None and self.stt_auth.check(presented):
+            return "gateway"
+        raise ApiError("unauthorized")
 
     @staticmethod
     def _reply(status: int, body: dict, headers: dict | None = None) -> JSONResponse:
@@ -98,7 +108,7 @@ class VisionApp:
         async def endpoint(request: Request) -> Response:
             t0 = self.clock()
             try:
-                self._authed(request)
+                request.state.caller = self._authed(request, op)
                 self.sched.admit()
             except ApiError as e:
                 return self._error(op, e, t0)
@@ -244,6 +254,8 @@ class VisionApp:
         except (ValueError, UnicodeDecodeError, RecursionError):
             raise ApiError("bad_request")
         params = self._params("VlmSnapshotParams", obj)
+        if request.state.caller == "presence" and params["mode"] != "yesno":
+            raise ApiError("unauthorized")                           # that key can ask yes/no questions, never for a description
         source = self.sources.get(params["source_id"])
         if source is None:
             raise ApiError("unknown_source")
@@ -318,38 +330,9 @@ class VisionApp:
         out, queue_ms = await self._run(self.b.stt, PRIO_STT, self._deadline(t_last, params), work)
         return {**out, "queue_ms": queue_ms}
 
-    async def detect(self, request: Request, body: bytes, t_last: float) -> dict:
-        params, image = self._parts(request, body, "image", media.MAX_IMAGE_BYTES)
-        params = self._params("DetectParams", params)
-        info = media.inspect_image(image)
-        min_conf, max_det = params.get("min_conf", 0.25), params.get("max_detections", 50)
-
-        async def work() -> list:
-            return await self.b.detect.detect(image, info.width, info.height, min_conf, max_det)
-
-        raw, queue_ms = await self._run(self.b.detect, PRIO_OTHER, self._deadline(t_last, params), work)
-        dets = []
-        for d in raw:
-            try:
-                x, y, w, h = (float(v) for v in d.bbox)
-                conf = float(d.conf)
-            except (TypeError, ValueError):
-                continue
-            vals = (x, y, w, h, conf)
-            if not all(v == v and abs(v) != float("inf") for v in vals) or conf < min_conf or conf > 1:
-                continue
-            if not isinstance(d.label, str) or not _LABEL_OK.fullmatch(d.label):
-                continue
-            x, y = min(max(x, 0.0), info.width), min(max(y, 0.0), info.height)
-            w, h = min(max(w, 0.0), info.width - x), min(max(h, 0.0), info.height - y)
-            dets.append({"label": d.label, "conf": round(conf, 4), "bbox": [round(x, 1), round(y, 1), round(w, 1), round(h, 1)]})
-        dets.sort(key=lambda d: -d["conf"])
-        return self._echo({"detections": dets[:max_det], "image_width": info.width, "image_height": info.height,
-                           "model": self.b.detect.model_name, "queue_ms": queue_ms}, params)
-
     # ------------------------------------------------------------------------------------------------ health
     async def health(self, request: Request) -> Response:
-        backends = tuple(b for b in (self.b.vlm, self.b.stt, self.b.detect) if getattr(b, "enabled", True))
+        backends = tuple(b for b in (self.b.vlm, self.b.stt) if getattr(b, "enabled", True))
         loaded = await asyncio.gather(*(b.loaded() for b in backends), return_exceptions=True)
         loaded = [x is True for x in loaded]
         mem = self.sys.mem_available_mb()
@@ -370,12 +353,14 @@ class VisionApp:
 
 _RESULT_SCHEMA = {"vlm_yesno": "VlmYesNoResult", "vlm_short": "VlmShortResult", "vlm_json": "VlmJsonResult",
                   "vlm_snapshot": "VlmSnapshotResult",
-                  "stt": "SttResult", "detect": "DetectResult"}
+                  "stt": "SttResult"}
 
 
 def create_app(cfg: Config, backends: Backends, *, contract: Contract | None = None, auth: CallerAuth | None,
-               sysinfo=None, mock: bool = False) -> Starlette:
-    va = VisionApp(cfg, backends, contract or Contract(cfg.contracts_dir), auth, sysinfo, mock)
+               sysinfo=None, mock: bool = False, snapshot_auth: CallerAuth | None = None,
+               stt_auth: CallerAuth | None = None) -> Starlette:
+    va = VisionApp(cfg, backends, contract or Contract(cfg.contracts_dir), auth, sysinfo, mock, snapshot_auth=snapshot_auth,
+                   stt_auth=stt_auth)
     app = va.starlette()
     app.state.vision = va
     return app

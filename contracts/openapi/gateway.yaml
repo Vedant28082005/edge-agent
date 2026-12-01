@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Edge Agent Gateway API
-  version: 2.13.0
+  version: 3.0.1
   description: |
     User-facing API served by the gateway (pi-brain :8000, HTTPS via `tailscale serve`).
     Auth: JWT access + refresh. Roles: admin, member, guest.
@@ -278,7 +278,8 @@ paths:
       tags: [chat]
       operationId: uploadVoice
       description: |
-        Audio is proxied to vision-node `/transcribe` (multipart field `audio`). The audio is dropped after transcription;
+        Audio is proxied to vision-node `POST /v1/stt` (vision-node-internal 2.1.0) with the gateway's own secret, which is
+        scoped to that operation. 60 s of audio at most; a busy node is 429, unusable audio 415. The audio is dropped after transcription;
         only the transcript is kept, under the returned `audio_ref`, for use in `/chat` (single use, 120 s TTL).
         Limits: 10 MiB, container `wav`, `webm`, `m4a` or `aac` (sniffed, not trusted from the Content-Type); other types are 415.
       requestBody:
@@ -540,8 +541,11 @@ paths:
       operationId: websocket
       description: |
         WebSocket upgrade. The server pushes JSON messages `{type, ...}` filtered by the caller's role and rooms.
-        Types: `state`, `perception`, `scenes_changed`, `registry_changed`, `notification`, `automation_notification`, `automations_changed`, `async_result` (late VLM answer) and the
+        Types: `state`, `scenes_changed`, `registry_changed`, `notification`, `automation_notification`, `automations_changed`, `async_result` (late VLM answer) and the
         confirmation and settle messages below. Settle events are **their own types and are NOT generic notifications**.
+        `registry_changed` is also sent (2.14.0) when a node goes online or offline, listing that node's endpoints, because their
+        `online` flag in `GET /devices` changed: clients refetch. A sensor of an offline endpoint has no current value and must be
+        shown as unknown, never with the last one.
 
         * `confirmation_request` `{request_id, summary, action, action_hash, expires_in_s}`: a `risk: confirm` action awaits this user.
         * `confirmation_declined` `{request_id, summary}`: the user declined; nothing was executed.
@@ -1107,7 +1111,7 @@ components:
       properties:
         id: {type: integer}
         ts: {type: integer, description: Unix seconds the action was requested}
-        user_id: {type: string, description: "Requesting user id; `household` for non-user triggers (automations, perception)"}
+        user_id: {type: string, description: "Requesting user id; `household` for non-user triggers (automations)"}
         source: {type: string, pattern: '^(direct|agent|scene|admin|automation:ru_[0-9a-f]{8})$', maxLength: 32, description: "Who caused the action. An automation is always logged as `automation:<rule_id>` (never a bare `automation`); `user_id` is then `household`."}
         kind: {type: string, enum: [set_state, run_scene]}
         node_id: {oneOf: [{$ref: '#/components/schemas/NodeId'}, {type: 'null'}]}
@@ -1216,11 +1220,11 @@ components:
         latency_ms: {type: integer, minimum: 0}
     Route:
       type: string
-      enum: [fast, llm, vision, sensor, yolo, vlm]
+      enum: [fast, llm, vision, sensor, vlm]
       description: |
         Scheduler route that produced a reply (ARCHITECTURE 5). `fast` rule/grammar path, `llm` tool-calling loop,
-        `sensor` direct `read_sensor`, `yolo` person/object presence, `vlm` VLM question, `vision` legacy umbrella for
-        a vision answer that does not say which model (kept for compatibility; new code emits `yolo` / `vlm`).
+        `sensor` direct `read_sensor`, `vlm` VLM question, `vision` legacy umbrella for
+        a vision answer that does not say which model (kept for compatibility; new code emits `vlm`).
         Clients MUST treat an unknown value as an opaque label, so a later route is not breaking.
     WsMessage:
       description: "One WebSocket message. Discriminator `type`. Messages are exactly these shapes (no extra properties); adding a type or field is a contract change."
@@ -1233,12 +1237,6 @@ components:
             endpoint_id: {$ref: '#/components/schemas/EndpointId'}
             values: {type: object, minProperties: 1, additionalProperties: {$ref: '#/components/schemas/Scalar'}}
             ts: {type: integer, minimum: 1000000000}
-        - type: object
-          additionalProperties: false
-          required: [type, event]
-          properties:
-            type: {const: perception}
-            event: {type: object, additionalProperties: true, description: A perception event (perception-event.schema.json)}
         - type: object
           additionalProperties: false
           required: [type, scene_id, change]

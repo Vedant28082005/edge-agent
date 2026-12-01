@@ -6,11 +6,8 @@
 # llama-server and whisper.cpp are NOT in this image: they run natively under systemd and are reached over loopback.
 FROM python:3.11-slim-bookworm AS build
 COPY deploy/docker/requirements-vision-node.lock /tmp/requirements.lock
-# TODO(relock): once requirements-vision-node.lock is regenerated with tools\build-images.ps1 -Relock it pins onnxruntime
-# and the second install line below goes away.
 RUN python -m venv /opt/venv \
  && /opt/venv/bin/pip install --no-cache-dir --only-binary=:all: -r /tmp/requirements.lock \
- && (grep -q '^onnxruntime==' /tmp/requirements.lock || /opt/venv/bin/pip install --no-cache-dir --only-binary=:all: 'onnxruntime>=1.18') \
  && /opt/venv/bin/pip uninstall -y pip >/dev/null
 
 FROM python:3.11-slim-bookworm

@@ -281,6 +281,7 @@ class Executor:
     async def _finish(self, ctx: ReqCtx, call_id: str, tool: str, args: dict, result: dict) -> CallOutcome:
         if tool == "list_devices":
             result = self._scoped_listing(ctx, result)
+        result = mask_unknown_sensors(tool, result, self.registry)
         ok = result.get("ok", True) is not False and "error" not in result
         status = result.get("status") if isinstance(result.get("status"), str) else None
         moving: set[tuple[str, str]] = set()
@@ -503,6 +504,33 @@ def _is_blocked(tool: str, result: dict) -> bool:
 
 def _safe_args(args: dict | None) -> dict:
     return {k: v for k, v in (args or {}).items() if k not in ("confirmation_token", "user_id", "call_id", "_meta", "token")}
+
+
+UNKNOWN_READING = "unknown"
+_PRESENCE_CAPS = frozenset({"motion"})       # presence-like: an old value is as good as none
+
+
+def mask_unknown_sensors(tool: str, r: dict, reg: DeviceRegistry) -> dict:
+    """A sensor on an offline endpoint is unknown: the hub keeps its last value, and "no motion" must never be read from it.
+    Applied once, before the result reaches SSE, the log, the fast path or the model. read_sensor: offline endpoint (or a
+    stale motion reading, in case the registry lags) -> value "unknown". get_state: offline entries lose their sensor values."""
+    if not isinstance(r, dict) or "error" in r:
+        return r
+    if tool == "read_sensor":
+        d = reg.devices.get(r.get("endpoint_id"))
+        if (d is not None and not d.online) or (r.get("stale") and r.get("capability") in _PRESENCE_CAPS):
+            return {**r, "value": UNKNOWN_READING, "stale": True}
+        return r
+    if tool == "get_state" and isinstance(r.get("states"), list):
+        states = []
+        for s in r["states"]:
+            if isinstance(s, dict) and not s.get("online") and isinstance(s.get("values"), dict):
+                d = reg.devices.get(s.get("endpoint_id"))
+                sensors = {c for c in s["values"] if d is not None and (cap := d.cap(c)) is not None and cap.kind == "sensor"}
+                s = {**s, "values": {k: (UNKNOWN_READING if k in sensors else v) for k, v in s["values"].items()}}
+            states.append(s)
+        return {**r, "states": states}
+    return r
 
 
 def clean_result(tool: str, r: dict) -> dict:

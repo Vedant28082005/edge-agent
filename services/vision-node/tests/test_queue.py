@@ -70,28 +70,28 @@ async def test_one_heavy_job_at_a_time(env):
 
 
 @pytest.mark.anyio
-async def test_stt_has_priority_over_waiting_vlm_and_detect(env):
+async def test_stt_has_priority_over_waiting_vlm(env):
     order = []
     gate = env.backends.vlm.gate = asyncio.Event()
-    orig_stt, orig_det = env.backends.stt.transcribe, env.backends.detect.detect
+    orig_stt, orig_yn = env.backends.stt.transcribe, env.backends.vlm.yesno
 
     async def stt(w):
         order.append("stt")
         return await orig_stt(w)
 
-    async def det(*a):
-        order.append("detect")
-        return await orig_det(*a)
-    env.backends.stt.transcribe, env.backends.detect.detect = stt, det
+    async def yn(*a, **kw):
+        order.append("vlm")
+        return await orig_yn(*a, **kw)
+    env.backends.stt.transcribe, env.backends.vlm.yesno = stt, yn
     first = spawn(env.post("/v1/vlm/short", Q, png()))
     await until(lambda: env.vision.sched.busy)
-    d = spawn(env.post("/v1/detect", {}, png()))
+    d = spawn(env.post("/v1/vlm/yesno", Q, png()))
     await until(lambda: env.vision.sched.depth == 1)
     s = spawn(env.post("/v1/stt", {}, wav(), "audio"))
     await until(lambda: env.vision.sched.depth == 2)
     gate.set()
     assert all(r.status_code == 200 for r in await asyncio.gather(first, d, s))
-    assert order == ["stt", "detect"]
+    assert order == ["stt", "vlm"]
 
 
 @pytest.mark.anyio
@@ -201,3 +201,33 @@ async def test_scheduler_rejects_fifth_waiter():
     assert e.value.code == "queue_full"
     for t in ts:
         t.cancel()
+
+
+@pytest.mark.anyio
+async def test_speech_and_vision_jobs_never_run_at_the_same_time(env):
+    """whisper.cpp and llama-server share four cores: the node's single slot serialises them (no CPU stampede)."""
+    running, peak, order = [], [0], []
+
+    def tracked(name, orig):
+        async def call(*a, **kw):
+            running.append(name)
+            peak[0] = max(peak[0], len(running))
+            await asyncio.sleep(0.05)
+            try:
+                return await orig(*a, **kw)
+            finally:
+                running.remove(name)
+                order.append(name)
+        return call
+    env.backends.stt.transcribe = tracked("stt", env.backends.stt.transcribe)
+    env.backends.vlm.yesno = tracked("vlm", env.backends.vlm.yesno)
+    env.backends.vlm.short = tracked("vlm", env.backends.vlm.short)
+    jobs = [spawn(env.post("/v1/vlm/short", Q, png()))]
+    await until(lambda: env.vision.sched.busy)
+    jobs += [spawn(env.post("/v1/stt", {}, wav(), "audio")), spawn(env.post("/v1/vlm/yesno", Q, png()))]
+    await until(lambda: env.vision.sched.depth == 2)
+    jobs.append(spawn(env.post("/v1/stt", {}, wav(2.0), "audio")))
+    replies = await asyncio.gather(*jobs)
+    assert [r.status_code for r in replies] == [200] * 4
+    assert peak[0] == 1 and sorted(order) == ["stt", "stt", "vlm", "vlm"] and order[1] == "stt"   # speech jumps the queue
+
