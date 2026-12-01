@@ -14,7 +14,12 @@ correct, wrong_device, latency_ms, server_latency_ms, prompt_eval_tokens, cache_
   `prompt_eval_tokens` / `cache_hit_tokens` / `decision` / `config_flags` come from the agent's turn trace, matched by `req_id`
   (`tools\dump-traces.ps1`).
 * Before each case the harness puts every device the previous case touched back (power off, cover closed) through the gateway's
-  `POST /devices/{id}/set`, then applies the case's setup. **risk:confirm devices (locks) are never touched.** A phrase that could raise a
+  `POST /devices/{id}/set`, then applies the case's setup. It decides what to write from the states **read at that moment**, and
+  reads the power states back afterwards: if they still differ after one retry the case is `skip` with `setup failed: ...`.
+  Offline and disabled devices (as the registry reports them at the start of the run) get no role and join no group.
+* `light_unique` is only a light whose name is not a type word (`Light`) and not part of any other device's name, offline ones
+  included. Without such a light the cases that need it are `skip` (`ambiguous registry`); a case writing a capability the chosen
+  light lacks (brightness) is skipped too. **risk:confirm devices (locks) are never touched.** A phrase that could raise a
   confirmation request for one is listed and only sent after you type `SEND`; the harness **declines** every confirmation request, never approves.
 * Credentials: a password prompt (or `EDGE_EVAL_PASSWORD` / `EDGE_EVAL_GUEST_PASSWORD` for an unattended run). Nothing is stored or printed.
 

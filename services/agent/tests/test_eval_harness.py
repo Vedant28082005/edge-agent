@@ -302,6 +302,141 @@ async def test_risk_phrases_are_listed_and_need_an_explicit_yes(tmp_path, monkey
         await e.close()
 
 
+# --------------------------------------------------------------------------------------------- unambiguous names only
+def test_a_type_word_or_a_substring_name_is_never_the_unique_light_and_its_cases_are_skipped_as_ambiguous():
+    raw = json.loads((TOOLS / "phrases.json").read_text(encoding="utf-8"))
+    devs = gw_view(copy.deepcopy(REGISTRY))
+    devs[1]["online"] = False                       # offline "Test light" still makes "Light" ambiguous (and "Light" is a type word)
+    roles = ek.resolve_roles(devs)
+    assert "light_unique" not in roles.refs and roles.ambiguous == {"light_unique"}
+    cases = {c.id: c for c in ek.expand(raw, roles)}
+    for cid in ("cmd-light-pct", "cmd-light-compound", "rel-brighter", "part-out-of-range", "comfort-dark"):
+        assert cases[cid].skip.startswith("ambiguous registry"), (cid, cases[cid].skip)
+    assert not cases["cmd-fan-on"].skip                                       # the rule is for the unique-name role only
+
+    # a name that is part of another's is passed over; a clear one is picked even without brightness, whose cases then skip
+    plain = gw_view([dev(8, "outlet3", "Bedroom", "light", [POWER])])
+    roles = ek.resolve_roles(gw_view(copy.deepcopy(REGISTRY[:1] + REGISTRY[2:])) + gw_view([dev(2, "Light two", "Hall", "light", [POWER])]) + plain)
+    assert roles.vars["light_unique"] in ("Light two", "outlet3") and not roles.ambiguous
+    roles = ek.resolve_roles(gw_view(copy.deepcopy(REGISTRY[:1])) + plain)
+    assert roles.vars["light_unique"] == "outlet3"
+    cases = {c.id: c for c in ek.expand(raw, roles)}
+    assert cases["cmd-light-pct"].skip == "registry: outlet3 has no brightness" and not cases["amb-answer"].skip
+
+
+# --------------------------------------------------------------------------------------------- dump + merge match by req_id
+def test_two_turns_in_the_same_second_keep_their_own_text_through_dump_and_merge(tmp_path, monkeypatch):
+    sys.path.insert(0, str(TOOLS.parent))
+    import dump_traces
+    from agent.store import Store
+    import time as _time
+    monkeypatch.setattr(_time, "time", lambda: 1_800_000_000.0)               # everything in one instant
+    db = tmp_path / "agent.sqlite"
+    s = Store(str(db))
+    for rid, text, reply, route in (("r_a", "turn on the Fan", "Turning on Fan.", "fast"), ("r_b", "is the Fan on?", "Yes, Fan is on.", "llm")):
+        s.add_message("alice", "s1", "user", text, req_id=rid)
+        s.add_message("alice", "s1", "assistant", reply, req_id=rid)
+    for rid, route in (("r_a", "fast"), ("r_b", "llm"), ("r_guest", "fast")):  # traces written after both turns were stored
+        s.log_trace(user_id="alice", req_id=rid, route=route, detail={"route": route, "llm_calls": int(route == "llm")})
+    s.close()
+    out_file = tmp_path / "traces.json"
+    monkeypatch.setattr(sys, "argv", ["dump_traces.py", str(db), str(out_file), "10"])
+    dump_traces.main()
+    by = {t["req_id"]: t for t in json.loads(out_file.read_text(encoding="utf-8"))}
+    assert (by["r_a"]["user_text"], by["r_a"]["reply"]) == ("turn on the Fan", "Turning on Fan.")
+    assert (by["r_b"]["user_text"], by["r_b"]["reply"]) == ("is the Fan on?", "Yes, Fan is on.")
+    assert by["r_guest"]["user_text"] == "(not stored)" and by["r_guest"]["reply"] == ""     # never borrowed by time
+    merged = {r["req_id"]: ek.merge_trace(r, by.get(r["req_id"])) for r in ({"req_id": "r_b"}, {"req_id": "r_a"})}
+    assert merged["r_a"]["llm_calls"] == 0 and merged["r_b"]["llm_calls"] == 1
+
+
+def test_a_database_from_before_v24_gains_the_req_id_column(tmp_path):
+    import sqlite3
+    from agent.store import Store
+    db = tmp_path / "old.sqlite"
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE messages(id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, session_id TEXT NOT NULL, "
+                "role TEXT NOT NULL, text TEXT NOT NULL, ts REAL NOT NULL)")
+    con.execute("INSERT INTO messages(user_id,session_id,role,text,ts) VALUES('alice','s1','user','old turn',1)")
+    con.commit()
+    con.close()
+    for _ in range(2):                                                         # opening twice must not add it twice
+        s = Store(str(db))
+        s.add_message("alice", "s1", "assistant", "new reply", req_id="r_n")
+        assert s.recent("alice", "s1")[0] == ("user", "old turn")
+        s.close()
+
+
+# --------------------------------------------------------------------------------------------- reset reads the CURRENT state
+def test_roles_ignore_offline_devices():
+    devs = gw_view(copy.deepcopy(REGISTRY))
+    devs[1]["online"] = False                                            # "Test light"
+    roles = ek.resolve_roles(devs)
+    assert "light_pair" not in roles.refs and "lights_ambiguous" not in roles.vars
+    assert "ep_c0000002" not in roles.group("all") + roles.group("type:light") and "other_room" not in roles.vars
+
+
+def test_reset_writes_follow_the_state_given_and_unmet_reports_what_did_not_take():
+    roles = roles_of()                                                    # the snapshot at the start of a run: no state at all
+    fan, cover, lock = "ep_c0000003", "ep_c0000004", "ep_c0000007"
+    states = {fan: {"power": True}, cover: {"position": 100}, lock: {"lock": "locked"}}
+    assert ek.reset_writes(roles, {fan, cover, lock}, states) == [(fan, "power", False), (cover, "position", 0)]
+    assert ek.reset_writes(roles, {fan, cover}, {fan: {"power": False}, cover: {"position": 0}}) == []
+    assert ek.unmet(roles, [(fan, "power", False)], states) == ["Fan.power is not off"]
+    assert ek.unmet(roles, [(fan, "power", False), (fan, "power", True)], states) == []       # the setup overrides the reset
+
+
+def test_phrase_patterns_have_no_control_characters_and_raw_fan_status_accepts_a_yes():
+    raw = json.loads((TOOLS / "phrases.json").read_text(encoding="utf-8"))
+    for c in raw:
+        for st in c["steps"]:
+            for rx in [st["expect"].get("reply_match") or "", *st["expect"].get("reply_not", [])]:
+                assert not any(ord(ch) < 32 for ch in rx), (c["id"], rx)         # a single-escaped  in JSON is a backspace
+    ask = {c.id: c for c in ek.expand(raw, roles_of())}["raw-fan-status"].steps[1]
+    assert ek.score(ask.expect, out(reply="Yes, Fan is on."), roles_of())[0]
+    assert ek.score(ask.expect, out(reply="Fan is still changing, so ask me again in a moment."), roles_of())[0]
+    assert not ek.score(ask.expect, out(reply="No, Fan is off."), roles_of())[0]
+
+
+def two_fan_cases(tmp_path):
+    fan = {"dev": "fan", "cap": "power"}
+    path = tmp_path / "two.json"
+    path.write_text(json.dumps([
+        {"id": "on-first", "cat": "read", "needs": ["fan"], "setup": [{**fan, "value": True}],
+         "steps": [{"say": "is the {fan} on?", "expect": {"no_action": True, "reply_match": r"\byes\b"}}]},
+        {"id": "then-off", "cat": "read", "needs": ["fan"],                 # no setup: only the reset can switch it off
+         "steps": [{"say": "is the {fan} on?", "expect": {"no_action": True, "reply_match": r"\bno\b|\boff\b"}}]}]),
+        encoding="utf-8")
+    return str(path)
+
+
+async def test_the_reset_switches_off_what_the_run_itself_switched_on(tmp_path, monkeypatch):
+    e, gw, server, url = await harness_env(tmp_path)
+    try:
+        e.fake.state["ep_c0000003"]["power"] = False                      # off when the run reads the registry
+        await run_harness(monkeypatch, run_args(url, tmp_path / "r", phrases=two_fan_cases(tmp_path)))
+        rows = read_csv(str(tmp_path / "r.csv"))
+        assert [r["correct"] for r in rows] == ["yes", "yes"], [(r["reply"], r["notes"]) for r in rows]
+        assert ("ep_c0000003", "power", False) in gw.direct_sets
+    finally:
+        await server.stop()
+        await e.close()
+
+
+async def test_a_setup_that_does_not_take_is_skipped_not_scored(tmp_path, monkeypatch):
+    e, gw, server, url = await harness_env(tmp_path)
+    try:
+        e.fake.state["ep_c0000003"]["power"] = False
+        real = e.fake.tool
+        e.fake.tool = lambda name, args, meta: ({"ok": False, "error": "offline"} if name == "set_state" else real(name, args, meta))
+        await run_harness(monkeypatch, run_args(url, tmp_path / "s", phrases=two_fan_cases(tmp_path), only="on-first"))
+        row = read_csv(str(tmp_path / "s.csv"))[0]
+        assert row["correct"] == "skip" and row["notes"] == "setup failed: Fan.power is not on", row
+    finally:
+        await server.stop()
+        await e.close()
+
+
 # --------------------------------------------------------------------------------------------- merge / compare
 def test_merge_adds_server_numbers_by_req_id_and_warns_on_a_wrong_config(tmp_path, capsys):
     rows = [{"config": "new", "id": "a", "step": 1, "category": "command", "phrase": "p", "correct": "yes", "wrong_device": "no", "latency_ms": 2000, "req_id": "r1"},

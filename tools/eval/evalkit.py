@@ -26,6 +26,9 @@ import re
 from dataclasses import dataclass, field
 
 READ_TOOLS = ("get_state", "read_sensor", "list_devices")
+# words that name a KIND of device: a device named exactly like one cannot be singled out by its name
+TYPE_WORDS = {"light", "lights", "lamp", "bulb", "fan", "outlet", "plug", "socket", "switch", "lock", "door", "cover", "curtain",
+              "blind", "shutter", "thermostat", "sensor", "device", "generic"}
 WRITE_TOOLS = ("set_state", "run_scene")
 
 
@@ -48,6 +51,7 @@ class Roles:
     devices: dict[str, dict]                       # endpoint_id -> device (enabled and online only)
     refs: dict[str, str] = field(default_factory=dict)      # role -> endpoint_id
     vars: dict[str, str] = field(default_factory=dict)      # placeholder -> text for a phrase
+    ambiguous: set[str] = field(default_factory=set)        # roles the registry has devices for, but none with an unambiguous name
 
     def name(self, ep: str) -> str:
         d = self.devices.get(ep)
@@ -73,6 +77,11 @@ class Roles:
         return r"\b(" + "|".join(re.escape(n) for n in names) + r")\b" if names else r"(?!x)x"
 
 
+def _unambiguous(d: dict, registry: list[dict]) -> bool:
+    name = d.get("name", "").strip().lower()
+    return name not in TYPE_WORDS and not any(name in o.get("name", "").lower() for o in registry if o["endpoint_id"] != d["endpoint_id"])
+
+
 def resolve_roles(registry: list[dict]) -> Roles:
     devs = {d["endpoint_id"]: d for d in registry if d.get("enabled", True) and d.get("online", True)}
     r = Roles(devs)
@@ -86,10 +95,12 @@ def resolve_roles(registry: list[dict]) -> Roles:
 
     lights = [d for d in by_type.get("light", []) if _switchable(d)]
     if lights:
-        tokens = [_tokens(d["name"]) for d in lights]
-        distinct = [(len(t), d) for d, t in zip(lights, tokens) if all(t - o for o in tokens if o is not t)]
-        unique = max(distinct, key=lambda x: x[0])[1] if distinct else lights[0]
-        put("light_unique", unique)
+        # the agent also sees offline and disabled devices' names, so those still make a name ambiguous
+        clear = [d for d in lights if _unambiguous(d, registry)]
+        if clear:                                              # prefer a dimmable one, then the most specific name
+            put("light_unique", max(clear, key=lambda d: ("brightness" in _caps(d), len(_tokens(d["name"])))))
+        else:
+            r.ambiguous.add("light_unique")
         if len(lights) > 1:
             r.vars["lights_ambiguous"] = "yes"
             r.refs["light_pair"] = lights[0]["endpoint_id"]
@@ -130,6 +141,33 @@ def resolve_roles(registry: list[dict]) -> Roles:
     existing = {d.get("room", "").lower() for d in devs.values()}
     r.vars["bogus_room"] = next(x for x in ("garage", "attic", "cellar", "gazebo") if x not in existing)
     return r
+
+
+# --------------------------------------------------------------------------------------------- reset / setup (pure part)
+def states_of(registry: list[dict]) -> dict[str, dict]:
+    return {d["endpoint_id"]: d.get("state") or {} for d in registry}
+
+
+def reset_writes(roles: Roles, eps, states: dict[str, dict]) -> list[tuple[str, str, object]]:
+    """What must be written to put `eps` back to off / closed. `states` must be the CURRENT states (read again now): deciding
+    this from the registry read at the start of the run skips every device the run itself switched on afterwards."""
+    out: list[tuple[str, str, object]] = []
+    for ep in sorted(eps):
+        d = roles.devices.get(ep)
+        if not d or d.get("risk") == "confirm":
+            continue                                         # a risk:confirm device is never touched by this tool
+        caps, state = _caps(d), states.get(ep) or {}
+        for cap, rest, done in (("power", False, (False,)), ("position", 0, (0, None))):
+            if cap in caps and caps[cap].get("kind", "actuator") == "actuator" and state.get(cap) not in done:
+                out.append((ep, cap, rest))
+    return out
+
+
+def unmet(roles: Roles, wanted: list[tuple[str, str, object]], states: dict[str, dict]) -> list[str]:
+    """The power writes a reset/setup asked for that the hub does not show (covers move for longer than the settle time)."""
+    final = {(ep, cap): v for ep, cap, v in wanted}                 # a later setup overrides the reset of the same value
+    return [f"{roles.name(ep)}.power is not {'on' if v else 'off'}" for (ep, cap), v in final.items()
+            if cap == "power" and (states.get(ep) or {}).get("power") is not v]
 
 
 # --------------------------------------------------------------------------------------------- phrase file -> steps
@@ -186,7 +224,9 @@ def expand(raw_cases: list[dict], roles: Roles, have_guest: bool = True) -> list
         role = c.get("role", "member")
         case = Case(c["id"], c["cat"], role, [], [])
         missing = [n for n in c.get("needs", []) if n not in roles.refs and n not in roles.vars]
-        if missing:
+        if missing and all(n in roles.ambiguous for n in missing):
+            case.skip = "ambiguous registry: no unambiguous name for " + ", ".join(missing)
+        elif missing:
             case.skip = "registry has no " + ", ".join(missing)
         elif role == "guest" and not have_guest:
             case.skip = "no guest login given (--guest-user)"
@@ -201,6 +241,10 @@ def expand(raw_cases: list[dict], roles: Roles, have_guest: bool = True) -> list
                            "reply_match": _sub(e["reply_match"], ov) if e.get("reply_match") else None,
                            "reply_not": [_sub(x, ov) for x in e.get("reply_not", [])]}
                     case.steps.append(Step(c["id"], i, c["cat"], _sub(st["say"], roles.vars), role, exp, bool(c.get("risk_confirm"))))
+                lacking = sorted({f"{roles.name(w['ep'])} has no {w['cap']}" for s in case.steps for w in s.expect["writes"]
+                                  if w["ep"] in roles.devices and w["cap"] not in _caps(roles.devices[w["ep"]])})
+                if lacking:
+                    case.skip = "registry: " + ", ".join(lacking)
             except KeyError as ex:
                 case.skip = f"registry has no {ex}"
         cases.append(case)
