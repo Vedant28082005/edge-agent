@@ -119,6 +119,7 @@ def lag_power(e, ep, seconds):
         out = orig(name, a, meta)
         if name == "set_state" and a["endpoint_id"] == ep and a["capability"] == "power":
             e.fake.state[ep]["power"] = not a["value"]
+            out = {**out, "verified": False}                     # the hub says verified only once its state matches
             if seconds is not None:
                 asyncio.get_running_loop().call_later(seconds, lambda: e.fake.state[ep].__setitem__("power", a["value"]))
         return out
@@ -150,6 +151,43 @@ async def test_status_read_says_still_changing_when_the_write_has_not_landed(tmp
         assert "still changing" in t and not t.startswith(("Yes", "No")), t
         _, ev = await e.chat("which devices are on right now?")
         assert "still changing" in one(ev, "final")["text"]
+    finally:
+        await e.close()
+
+
+async def test_a_read_of_another_device_does_not_clear_the_pending_write(tmp_path):
+    e = await env(tmp_path, devices=HOME)
+    try:
+        e.agent.executor.raw_wait_s = 0.6
+        lag_power(e, FAN, None)
+        await e.chat("turn on the fan")
+        _, ev = await e.chat("is the Test light on?")                       # another device: says nothing about the fan
+        assert "still changing" not in one(ev, "final")["text"]
+        assert (FAN, "power") in e.agent.executor._writes
+        _, ev = await e.chat("is the fan on?")
+        assert "still changing" in one(ev, "final")["text"], one(ev, "final")["text"]
+        e.fake.state[FAN]["power"] = True                                   # the fan itself acknowledges: cleared
+        _, ev = await e.chat("is the fan on?")
+        assert one(ev, "final")["text"].startswith("Yes") and e.agent.executor._writes == {}
+    finally:
+        await e.close()
+
+
+async def test_a_pending_write_expires_and_a_verified_write_is_never_pending(tmp_path):
+    e = await env(tmp_path, devices=HOME)
+    try:
+        await e.chat("turn on the fan")                                     # verified by the hub: nothing pending
+        assert e.agent.executor._writes == {}
+        e.fake.state[FAN]["power"] = False                                  # switched off outside the agent
+        _, ev = await e.chat("is the fan on?")
+        assert one(ev, "final")["text"].startswith("No"), one(ev, "final")["text"]
+        lag_power(e, FAN, None)
+        await e.chat("turn off the fan")
+        assert (FAN, "power") in e.agent.executor._writes
+        e.agent.executor.raw_window_s = 0.0
+        await asyncio.sleep(0.05)
+        _, ev = await e.chat("is the fan on?")
+        assert "still changing" not in one(ev, "final")["text"] and e.agent.executor._writes == {}
     finally:
         await e.close()
 

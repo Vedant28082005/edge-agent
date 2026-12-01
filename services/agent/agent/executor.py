@@ -231,46 +231,45 @@ class Executor:
                 del self._writes[k]
         return {k: v for k, (v, _) in self._writes.items()}
 
-    def _stale_in(self, tool: str, result: dict, want: dict[tuple[str, str], object]) -> set[str]:
-        """Endpoints in this read whose value is not yet the one just written."""
-        out: set[str] = set()
+    def _compare(self, tool: str, result: dict, want: dict[tuple[str, str], object]) -> tuple[set, set]:
+        """(stale, acknowledged) keys among the pending writes THIS read says something about. A device the read does not cover
+        (or reports offline) is in neither: its write stays pending."""
+        values: dict[tuple[str, str], object] = {}
         if tool == "get_state":
             for st in result.get("states") or []:
-                if not isinstance(st, dict) or not st.get("online", True):
-                    continue
-                vals = st.get("values") or {}
-                for (ep, cap), v in want.items():
-                    if st.get("endpoint_id") == ep and cap in vals and not self._same(vals[cap], v):
-                        out.add(ep)
-        elif result.get("ok", True) is not False:
-            ep, cap = result.get("endpoint_id"), result.get("capability")
-            if (ep, cap) in want and not self._same(result.get("value"), want[(ep, cap)]):
-                out.add(ep)
-        return out
+                if isinstance(st, dict) and st.get("online", True):
+                    values.update({(st.get("endpoint_id"), cap): v for cap, v in (st.get("values") or {}).items()})
+        elif result.get("ok", True) is not False and "value" in result:
+            values[(result.get("endpoint_id"), result.get("capability"))] = result["value"]
+        seen = [k for k in want if k in values]
+        acked = {k for k in seen if self._same(values[k], want[k])}
+        return set(seen) - acked, acked
 
     async def _read_after_write(self, ctx: ReqCtx, call_id: str, tool: str, args: dict, result: dict) -> dict:
         """If this read shows an endpoint with a write of the last few seconds not yet in effect, wait (bounded, `raw_wait_s`) by
         re-reading; whatever is still different at the end is reported as `changing` so the reply says "still changing" instead of
-        stating the old value as the answer. A value that matches clears the pending write."""
+        stating the old value as the answer. A pending write is cleared only by its own device's acknowledgement (here: a read
+        showing the value; or a `verified` set result, see `_finish`) or by its timeout, never by a read of something else."""
         want = self._recent()
         waiting = {ep for ep in self._confirming if self._reads_ep(tool, args, result, ep)}
         if not want:
             return {**result, "changing": sorted(waiting)} if waiting else result
         deadline = time.monotonic() + self.raw_wait_s
         while True:
-            stale = self._stale_in(tool, result, want)
-            for key in [k for k in want if k[0] not in stale]:
-                self._writes.pop(key, None)                      # seen in effect (or not part of this read): no longer pending
+            stale, acked = self._compare(tool, result, want)
+            for key in acked:
+                if key in self._writes and self._writes[key][0] == want[key]:     # not a newer write made while we waited
+                    del self._writes[key]
             if not stale or time.monotonic() >= deadline or ctx.cancelled:
                 break
             await asyncio.sleep(self.raw_poll_s)
             result = await self._hub_call(ctx, call_id, tool, args)
             if result.get("ok", True) is False or "error" in result:
                 return result
-            want = {k: v for k, v in want.items() if k[0] in stale}
-        stale |= waiting
-        if stale:
-            result = {**result, "changing": sorted(stale)}
+            want = {k: want[k] for k in stale}
+        changing = {ep for ep, _ in stale} | waiting
+        if changing:
+            result = {**result, "changing": sorted(changing)}
         return result
 
     @staticmethod
@@ -295,7 +294,11 @@ class Executor:
             await self.settles.arm(call_id, moving)
         verified = result.get("verified") if tool == "set_state" and ok else None
         if ok and tool == "set_state" and self.read_after_write:
-            self._writes[(args["endpoint_id"], args["capability"])] = (args["value"], time.monotonic())
+            key = (args["endpoint_id"], args["capability"])
+            if verified is True:                       # the hub's read-back already matched: the device has acknowledged it
+                self._writes.pop(key, None)
+            else:
+                self._writes[key] = (args["value"], time.monotonic())
         state = "moving" if moving else ("done" if ok else "failed")
         if tool == "run_scene" and ok and any(isinstance(r, dict) and r.get("status") in ("failed",) for r in result.get("results", [])):
             ok = False
