@@ -78,6 +78,12 @@ def exec_first_words(unit: Path) -> list:
     return [ln.split("=", 1)[1].split()[0] for ln in unit.read_text().splitlines() if ln.startswith("ExecStart=")]
 
 
+def write_stub(path: Path, text: str) -> None:
+    """An executable stand-in on PATH. Git Bash on Windows runs it anyway; Linux needs the mode bit."""
+    path.write_text(text, newline="\n")
+    path.chmod(0o755)
+
+
 def add_other_sources(stage: Path) -> None:
     """The presence node, the node engine and the schemas the installer also copies (stubs are enough here)."""
     for d in (stage / "services" / "presence-node" / "presence", stage / "tools" / "sim-esp32" / "simesp32"):
@@ -110,8 +116,8 @@ def test_install_sh_rerun_keeps_secrets_and_config_and_starts_nothing(tmp_path):
     stubs = tmp_path / "stubs"
     stubs.mkdir()
     log = tmp_path / "systemctl.log"
-    (stubs / "systemctl").write_text('#!/bin/bash\necho "$@" >> "%s"\n' % log.as_posix(), newline="\n")
-    (stubs / "python3").write_text(PYTHON3_STUB, newline="\n")
+    write_stub(stubs / "systemctl", '#!/bin/bash\necho "$@" >> "%s"\n' % log.as_posix())
+    write_stub(stubs / "python3", PYTHON3_STUB)
     stage = tmp_path / "stage"
     shutil.copytree(KIT, stage / "deploy" / "vlmpi")
     pkg = stage / "services" / "vision-node" / "vision_node"
@@ -220,8 +226,8 @@ def test_install_sh_refuses_a_bad_llama_bin(tmp_path, value):
     (home / "edge-vision" / "config" / "llama.env").write_text("VLM_BIN=" + value + "\n")
     stubs = tmp_path / "stubs"
     stubs.mkdir()
-    (stubs / "python3").write_text(PYTHON3_STUB, newline="\n")
-    (stubs / "systemctl").write_text("#!/bin/bash\nexit 0\n", newline="\n")
+    write_stub(stubs / "python3", PYTHON3_STUB)
+    write_stub(stubs / "systemctl", "#!/bin/bash\nexit 0\n")
     stage = tmp_path / "stage"
     shutil.copytree(KIT, stage / "deploy" / "vlmpi")
     pkg = stage / "services" / "vision-node" / "vision_node"
@@ -273,8 +279,8 @@ def test_install_sh_refuses_a_bad_whisper_bin(tmp_path, value):
     (home / "edge-vision" / "config" / "whisper.env").write_text("WHISPER_BIN=" + value + "\n")
     stubs = tmp_path / "stubs"
     stubs.mkdir()
-    (stubs / "python3").write_text(PYTHON3_STUB, newline="\n")
-    (stubs / "systemctl").write_text("#!/bin/bash\nexit 0\n", newline="\n")
+    write_stub(stubs / "python3", PYTHON3_STUB)
+    write_stub(stubs / "systemctl", "#!/bin/bash\nexit 0\n")
     stage = tmp_path / "stage"
     shutil.copytree(KIT, stage / "deploy" / "vlmpi")
     pkg = stage / "services" / "vision-node" / "vision_node"
@@ -319,8 +325,8 @@ def test_install_sh_survives_a_kept_config_that_no_longer_loads(tmp_path):
     stub = PYTHON3_STUB.replace('if [ "$1" = "-" ]; then cat > /dev/null; echo "config + contract OK: stub"; fi',
                                 'if [ "$1" = "-" ]; then cat > /dev/null; grep -q removed_key "$2" && exit 1; echo "config + contract OK: stub"; fi')
     assert stub != PYTHON3_STUB
-    (stubs / "python3").write_text(stub, newline="\n")
-    (stubs / "systemctl").write_text("#!/bin/bash\nexit 0\n", newline="\n")
+    write_stub(stubs / "python3", stub)
+    write_stub(stubs / "systemctl", "#!/bin/bash\nexit 0\n")
     stage = tmp_path / "stage"
     shutil.copytree(KIT, stage / "deploy" / "vlmpi")
     pkg = stage / "services" / "vision-node" / "vision_node"
