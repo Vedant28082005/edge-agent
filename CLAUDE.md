@@ -22,6 +22,7 @@ Project: edge agentic IoT framework (smart home). Read `docs/ARCHITECTURE.md` fo
 - Python packages go in a local `.venv` only; never install globally.
 - Target nodes (Pi 5) are **Linux**: service code stays bash/Python/Docker.
 - Deploy with `tools\deploy.ps1` (ssh/scp). Check nodes with `tools\node-check.ps1`.
+- The dashboard is not in any image: ship it with `tools\deploy-dashboard.ps1 -BaseUrl <gateway https URL>` (the gateway serves the brain's `~/edge-agent/dashboard/dist`).
 
 ## Parallel sessions (several sessions share this PC)
 

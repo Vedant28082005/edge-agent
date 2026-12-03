@@ -6,9 +6,8 @@ import type { Endpoint } from "../api/types";
 import { chatStore } from "../chatStore";
 import type { Msg, Tool } from "../chatStore";
 import { explain } from "../errors";
-import { IconChevron, IconCheck, IconCopy, IconDown, IconMore, IconMic, IconSend, IconStop } from "../icons";
-import { apiForm } from "../api/client";
-import { MAX_SECONDS, micSupported, startRecording, type Recording } from "../mic";
+import { IconChevron, IconCheck, IconCopy, IconDown, IconMore, IconSend, IconStop } from "../icons";
+import { useVoiceInput } from "../voice";
 import { useLive } from "../live";
 
 type Asst = Extract<Msg, { kind: "assistant" }>;
@@ -183,44 +182,10 @@ export function Chat() {
     return () => { document.removeEventListener("pointerdown", close); document.removeEventListener("keydown", esc); };
   }, [menu]);
 
-  // Speech to text: record, send to POST /voice, put the transcript in the box. Nothing is sent to the assistant by itself.
-  const [mic, setMic] = useState<"idle" | "recording" | "working">("idle");
-  const [micError, setMicError] = useState<string | null>(null);
-  const recording = useRef<Recording | null>(null);
-  const micLimit = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const canRecord = micSupported();
-  useEffect(() => () => { clearTimeout(micLimit.current); recording.current?.cancel(); }, []);
-
-  const finishRecording = async () => {
-    const rec = recording.current;
-    if (!rec) return;
-    recording.current = null;
-    clearTimeout(micLimit.current);
-    setMic("working");
-    try {
-      const form = new FormData();
-      form.append("audio", await rec.stop(), "speech.wav");
-      const r = await apiForm<{ text: string }>("/voice", form);
-      if (r.text) setText((t) => (t.trim() ? `${t.trimEnd()} ${r.text}` : r.text).slice(0, 4000));
-      else setMicError("Nothing was heard. Try again.");
-    } catch (e) {
-      setMicError(explain(e));
-    } finally {
-      setMic("idle");
-      inputRef.current?.focus();
-    }
-  };
-  const toggleMic = async () => {
-    setMicError(null);
-    if (mic === "recording") { void finishRecording(); return; }
-    try {
-      recording.current = await startRecording();
-      setMic("recording");
-      micLimit.current = setTimeout(() => void finishRecording(), MAX_SECONDS * 1000);
-    } catch {
-      setMicError("The microphone could not be used. Check the browser's permission.");
-    }
-  };
+  const voice = useVoiceInput(
+    (heard) => setText((t) => (t.trim() ? `${t.trimEnd()} ${heard}` : heard).slice(0, 4000)),
+    () => inputRef.current?.focus(),
+  );
 
   const patchLast = (fn: (m: Asst) => void) =>
     setMsgs((all) => {
@@ -357,20 +322,12 @@ export function Chat() {
           <textarea ref={inputRef} aria-label="Message" rows={1} value={text} maxLength={4000} autoFocus
             onChange={(e) => setText(e.target.value)} onKeyDown={onKeyDown}
             placeholder={guest ? "Ask a question…" : "Ask or command…"} />
-          {canRecord && (
-            <button type="button" className={`mic${mic === "recording" ? " recording" : ""}`} onClick={() => void toggleMic()}
-              disabled={mic === "working"} aria-pressed={mic === "recording"}
-              aria-label={mic === "recording" ? "Stop recording" : "Record speech"}
-              title={mic === "recording" ? "Stop recording" : "Record speech"}>
-              {mic === "recording" ? <IconStop /> : <IconMic />}
-            </button>
-          )}
+          {voice.button}
           {busy
             ? <button type="button" className="send stop" aria-label="Stop" title="Stop" onClick={stop}><IconStop /></button>
             : <button type="submit" className="send" aria-label="Send" title="Send" disabled={!text.trim()}><IconSend /></button>}
         </form>
-        {mic !== "idle" && <p className="mic-status" role="status">{mic === "recording" ? "Recording… press the button to stop" : "Transcribing…"}</p>}
-        {micError && <p className="err" role="alert">{micError}</p>}
+        {voice.status}
         <p className="hint">Enter to send, Shift+Enter for a new line</p>
       </div>
     </section>
