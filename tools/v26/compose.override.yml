@@ -1,0 +1,6 @@
+# v26 is an agent image (comfort replies) plus a dashboard redeploy. Copied over ~/edge-agent/deploy/compose.override.yml on the
+# brain: the agent runs :v26 while EDGE_TAG=v24 keeps the other services on :v24. To go back to v25, restore the saved
+# compose.override.yml.pre-v26 (deploy/runbooks/v26.md). Delete the override before any later release that moves all services.
+services:
+  agent:
+    image: edge-agent/agent:v26
