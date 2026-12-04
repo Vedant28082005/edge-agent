@@ -118,11 +118,12 @@ Expected `serial port open`, `logged in`, and no `gateway link down` after it.
 
 ## 8. At the panel
 
-1. Within about 10 s the link dot goes green and the Bedroom and Living room devices appear.
+1. The link dot goes green and the Bedroom and Living room devices appear, within about 30 s `[est]`. A sketch that
+   has never been calibrated asks for the two crosses first.
 2. Tap a light: it switches, the tile follows, the panel shows `Done`. Tap again to switch it back.
-3. Tap a `risk: confirm` device if the panel has one: `Use the app`, and nothing happens.
+3. Hold a `risk: confirm` device (marked `HOLD`) for 1 s if the panel has one: `Use the app`, and nothing happens.
 4. Run a scene (create one first with `tools\scenes\make-scene.ps1`).
-5. Unplug the Uno, wait 10 s, plug it back: it recovers by itself.
+5. Unplug the Uno, wait 10 s, plug it back: it recovers by itself within about a minute `[est]`.
 6. Gateway restart: do not restart it just for this. At the next planned restart the tiles show unknown, then recover.
 
 The System screen only means a service **answered**. It does not show that a model is loaded or that no node is pending.

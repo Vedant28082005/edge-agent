@@ -25,18 +25,26 @@ gateway on 127.0.0.1 and a fake serial port.
 - Never confirms a `risk: confirm` action: the panel shows "Use the app".
 - A tap sets the opposite of what the screen shows: one write, then one read. A tap on an outdated list does nothing.
 - Devices are read every 20 s; scenes and service health every 60 s.
+- The Uno turns the link dot red after 15 s without a line. A gateway request is cut off after 6 s in total, and a `PING`
+  is sent before a request when the line has been quiet for 1 s, so the longest silence is about 7 s.
 - Gateway unreachable or not logged in: devices show as unknown, System shows unknown, and it retries.
 - Login refused: it waits (429: `Retry-After`; wrong password: 5 minutes, doubling) and never hammers.
 - Serial unplug or write error: it reopens the port, waiting 1 s up to 30 s.
-- The screen holds at most 12 devices and 6 scenes; names are cut to 11 ASCII characters.
+- The screen holds at most 12 devices and 6 scenes. The bridge sends 11 ASCII characters of a name; the tiles show 8.
+- A `risk: confirm` tile says `HOLD` and must be held for 1 s (the sketch's rule); the answer is still `Use the app`.
 
 ## What the System screen means
 
-`/system/health` "up" only means a service **answered**. "LLM" is the agent service answering, not the model working.
-"Vision" and "speech" are both the vision-node answering, not its models being loaded. The pending-node count is
-admin-only, so it is always sent as 0: it does **not** mean that nothing is pending. See `PROPOSALS.md`.
+The sketch's labels claim more than the data says (see `PROPOSALS.md` for the change, not made):
+
+| Screen row | `OK` / `DOWN` really means |
+|---|---|
+| Brain (LLM) | the agent service answered or not; the model may still be broken |
+| Vision (VLM) | the vision-node answered or not; its model may not be loaded |
+| Speech (STT) | the same vision-node answer, not a separate check |
+| Pending nodes | always a green `0`: the count is admin-only. It does **not** mean nothing is pending |
+| Pi link | a line arrived from the bridge in the last 15 s; says nothing about the gateway |
 
 ## Serial protocol
 
-Listed at the top of `panel_bridge.py`. It was taken from the bridge code, not from the sketch. The sketch goes in
-`firmware/tft_panel/`.
+Defined at the top of `firmware/tft_panel/tft_panel.ino` (lines of at most 47 characters).

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Edge Home panel bridge: USB serial <-> Uno touch panel (tft_panel.ino v1.x) <-> gateway REST API (3.0.1).
+"""Edge Home panel bridge: USB serial <-> Uno touch panel (tft_panel.ino v1) <-> gateway REST API (3.0.1).
 
     python panel_bridge.py --port COM8 --fake                          demo data, no gateway
     python panel_bridge.py --gateway https://... --probe               log in, print what the panel would read, exit
@@ -7,13 +7,16 @@
 
 Needs pyserial (Debian: apt install python3-serial). --probe needs no serial library.
 
-Serial protocol, 115200, one ASCII line per message:
+Serial protocol, 115200, one ASCII line per message (defined at the top of firmware/tft_panel/tft_panel.ino):
     to the Uno    PING | DN n gen | D i type state risk name | V i [value] | SN n | S i name | Y llm vlm stt pending
                   | T HH:MM | TOAST text
     from the Uno  HELLO | SYNC | A T|S index gen | HB | PONG | RAW... | TST...
 
 The panel never confirms a `risk: confirm` action. The password is read from a file or a hidden prompt and is
-never logged or sent to the Uno. Everything runs in one thread: serial reads, taps and refreshes cannot overlap.
+never logged or sent to the Uno. One thread handles serial reads, taps and refreshes, so they cannot overlap.
+
+The Uno shows the link red after 15 s without a line. Every gateway request has a hard total deadline (HTTP_TIMEOUT_S)
+and a PING goes out before a request if the line has been quiet, so a chain of slow requests never adds up to silence.
 """
 import argparse
 import dataclasses
@@ -23,6 +26,7 @@ import logging
 import os
 import random
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -33,7 +37,11 @@ log = logging.getLogger("panel")
 MAXDEV, MAXSCN, NAMELEN = 12, 6, 11
 PING_S, DEVICES_S, SLOW_S = 5.0, 20.0, 60.0      # keep-alive, device refresh, scenes + health refresh
 SYNC_MIN_S = 2.0                                 # a chattering Uno cannot make us hammer the gateway
+RESEND_S = 1.0                                   # after SYNC: once more, the Uno may have been busy drawing
 SETTLE_S = 2.5                                   # opening the port resets the Uno
+UNO_LINK_TIMEOUT_S = 15.0                        # the sketch's limit without any line from us
+HTTP_TIMEOUT_S = 6.0                             # whole request; the gateway itself gives up on the hub after 5 s
+QUIET_S = 1.0                                    # quiet for this long: PING before starting a request
 MAX_LINE, MAX_BODY = 128, 1_000_000
 LOGIN_BAD_PW_S, LOGIN_MAX_WAIT_S, LOCKOUT_DEFAULT_S = 300.0, 3600.0, 900.0
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
@@ -119,13 +127,14 @@ class GatewayBackend:
     two refreshes at once. A failed login is never retried immediately: 429 waits Retry-After, a rejected password
     waits 5 minutes and doubles (the gateway locks out after 5 failures in 15 minutes)."""
 
-    def __init__(self, base_url, username, read_password, clock=time.monotonic, timeout=8.0):
+    def __init__(self, base_url, username, read_password, clock=time.monotonic, timeout=HTTP_TIMEOUT_S):
         u = urllib.parse.urlsplit(base_url)
         if not (u.scheme == "https" or (u.scheme == "http" and u.hostname in LOOPBACK)):
             raise ValueError("--gateway must be https://, or http:// on this machine only")
         self.base = base_url.rstrip("/")
         self.user, self.read_password = username, read_password
         self.clock, self.timeout = clock, timeout
+        self.heartbeat = lambda: None                      # called before each request; the Bridge sets it
         self.access = self.refresh_tok = None
         self.expires = 0.0
         self.blocked_until = 0.0
@@ -142,20 +151,39 @@ class GatewayBackend:
             req.add_header("Content-Type", "application/json")
         if token:
             req.add_header("Authorization", "Bearer " + token)
-        try:
-            try:
-                r = self._opener.open(req, timeout=self.timeout)
-            except urllib.error.HTTPError as e:
-                r = e
-            with r:
-                status, headers, raw = r.code, r.headers, r.read(MAX_BODY)
-        except (OSError, http.client.HTTPException) as e:      # URLError and timeouts are OSError
-            raise GatewayDown(f"{method} {path}: {type(e).__name__}") from None
+        self.heartbeat()
+        status, headers, raw = self._exchange(req, f"{method} {path}")
         try:
             parsed = json.loads(raw.decode("utf-8") or "{}")
         except (ValueError, RecursionError):
             parsed = {}
         return status, parsed, headers
+
+    def _exchange(self, req, what):
+        """One request with a deadline for the WHOLE exchange: a socket timeout alone restarts with every byte received."""
+        box = []
+
+        def work():
+            try:
+                try:
+                    r = self._opener.open(req, timeout=self.timeout)
+                except urllib.error.HTTPError as e:
+                    r = e
+                with r:
+                    box.append((r.code, r.headers, r.read(MAX_BODY)))
+            except Exception as e:                            # handed to the caller's thread
+                box.append(e)
+
+        t = threading.Thread(target=work, daemon=True)
+        t.start()
+        t.join(self.timeout)
+        if not box:                                           # abandoned; a POST is not repeated (it may have happened)
+            raise GatewayDown(f"{what}: no answer in {self.timeout:g} s")
+        if isinstance(box[0], Exception):                     # URLError and socket timeouts are OSError
+            if isinstance(box[0], (OSError, http.client.HTTPException)):
+                raise GatewayDown(f"{what}: {type(box[0]).__name__}") from None
+            raise box[0]
+        return box[0]
 
     # ---- tokens ----
     def _store(self, j):
@@ -247,12 +275,12 @@ class GatewayBackend:
         s, value = "u", ""                               # unknown unless the gateway says otherwise
         if it.get("online") is True:
             if typ == "S":
-                s = "1"
+                s, value = "1", "--"                     # the sketch shows ON for an empty value
                 for k in ("temperature", "motion", "humidity"):
                     if k in state:
                         v = self._val(state[k])
                         if v is None:
-                            value = ""
+                            value = "--"
                         elif k == "motion":
                             value = "Motion" if v else "Clear"
                         elif k == "temperature" and isinstance(v, (int, float)):
@@ -268,6 +296,11 @@ class GatewayBackend:
                 power = self._val(state.get("power"))
                 if power is not None:
                     s = "1" if power else "0"
+                elif typ == "K":                         # online, not switchable by power: show it, not OFFLINE
+                    lock = self._val(state.get("lock"))
+                    s, value = "1", {"locked": "Locked", "unlocked": "Unlckd"}.get(lock, "--")
+                elif typ == "X":
+                    s, value = "1", "--"
         return Device(str(it.get("endpoint_id", "")), str(it.get("name", "?")), typ, s,
                       risky=(it.get("risk") == "confirm"), value=value)
 
@@ -289,9 +322,13 @@ class GatewayBackend:
 
     def toggle(self, shown):
         """Set the opposite of what the panel SHOWS (not of what changed meanwhile). No read before the write."""
-        if shown.state not in ("0", "1") or shown.type not in ("L", "O", "F", "K", "X"):
+        if shown.state not in ("0", "1"):
+            raise ActionFailed("offline or unknown")
+        if shown.type == "K" or (shown.type == "X" and shown.value):      # no power to flip
+            if shown.risky:
+                raise NeedsApp()
             raise ActionFailed("not toggleable from the panel")
-        if shown.type in ("K", "X") and not shown.risky:
+        if shown.type not in ("L", "O", "F", "X"):
             raise ActionFailed("not toggleable from the panel")
         path = "/devices/" + urllib.parse.quote(shown.id, safe="") + "/set"
         self._action(path, {"capability": "power", "value": shown.state != "1"})
@@ -332,15 +369,29 @@ class Bridge:
         self.devs, self.scn = [], []                                  # exactly what the panel was last sent
         self._devices, self._scenes, self._status = [], [], (2, 2, 2, 0)
         self.next_ping = self.next_devices = self.next_slow = 0.0
+        self.resend_at = None
         self.fetched_at = float("-inf")
+        self.sent_at = float("-inf")
+        if hasattr(backend, "heartbeat"):
+            backend.heartbeat = self.heartbeat
 
     # ---- serial ----
     def attach(self, port):
         self.ser, self.buf = port, b""
         self.next_ping = self.next_devices = self.next_slow = self.clock()
+        self.resend_at = None
 
     def send(self, line):
         self.ser.write((line + "\n").encode("ascii", "replace"))
+        self.sent_at = self.clock()
+
+    def ping(self):
+        self.next_ping = self.clock() + PING_S
+        self.send("PING")
+
+    def heartbeat(self):
+        if self.ser is not None and self.clock() - self.sent_at >= QUIET_S:
+            self.ping()
 
     def step(self):
         """One loop turn: read what arrived, then the timers. Serial errors (OSError) go to the caller."""
@@ -354,10 +405,12 @@ class Bridge:
                 self.buf = b""
         now = self.clock()
         if now >= self.next_ping:
-            self.next_ping = now + PING_S
-            self.send("PING")
+            self.ping()
         if now >= self.next_devices:
             self.refresh()
+        elif self.resend_at is not None and now >= self.resend_at:
+            self.resend_at = None
+            self.send_frame()                            # no gateway request
 
     def _line(self, raw):
         line = raw[:MAX_LINE].decode("ascii", "replace").strip()
@@ -425,6 +478,7 @@ class Bridge:
                 self.send_frame()
             else:
                 self.refresh(slow=True)
+            self.resend_at = self.clock() + RESEND_S
             return
         if len(parts) != 4 or parts[0] != "A" or parts[1] not in ("T", "S"):
             return                                       # HELLO and unknown lines

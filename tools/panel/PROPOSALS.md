@@ -14,9 +14,19 @@ Names and a count only: no versions, addresses or error text. Decide whether gue
 ## 2. Panel protocol: "unknown" pending count
 
 `Y llm vlm stt pending` has no way to say "unknown", so the bridge sends 0. Proposed for a later sketch version:
-`pending = -` means unknown, shown as `?`. Not made: the v1.3 sketch must keep working.
+`pending = -` means unknown, shown as `?`. Not made: the v1 sketch must keep working.
 
-## 3. Dashboard Scenes page
+## 3. System screen labels (sketch change, not made)
+
+In `tft_panel.ino`:
+
+- `V_OK` "OK" -> "UP" on the three service rows (keep "OK" for the Pi link).
+- `L_LLM` "Brain (LLM)" -> "Agent service"; `L_VLM` and `L_STT` -> one row "Vision node".
+- `Pending nodes`: drop the row and the badge until the Pi can know the count, or accept `-` as in proposal 2.
+  Today `sysRow(118, L_PEND, sPend ? 3 : 1, ...)` paints a green `0`.
+- A `risk: confirm` tile: label `APP` instead of `HOLD` and send nothing, since the panel can never confirm.
+
+## 4. Dashboard Scenes page
 
 Recommended, as its own change. The API already has everything (`GET/POST /scenes`, `PUT/DELETE /scenes/{id}`,
 `/admin/scenes/{id}/assignments`), so it is dashboard-only with no contract change.

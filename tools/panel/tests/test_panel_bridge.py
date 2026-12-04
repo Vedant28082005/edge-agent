@@ -7,6 +7,7 @@ import logging
 import secrets
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -25,15 +26,19 @@ class MockGateway:
             {"endpoint_id": "ep_00000001", "name": "Bedroom light", "type": "light", "online": True,
              "risk": "normal", "state": {"power": False}},
             {"endpoint_id": "ep_00000002", "name": "Front door", "type": "lock", "online": True,
-             "risk": "confirm", "state": {"power": True}},
+             "risk": "confirm", "state": {"lock": "locked"}},
             {"endpoint_id": "ep_00000003", "name": "Presence", "type": "sensor", "online": True,
              "risk": "normal", "state": {"motion": False}},
+            {"endpoint_id": "ep_00000004", "name": "Heater", "type": "outlet", "online": True,
+             "risk": "confirm", "state": {"power": False}},
         ]
         self.scenes = [{"scene_id": "sc_1", "name": "Night"}, {"scene_id": "sc_risky", "name": "Leave"}]
         self.access, self.refresh = set(), set()
         self.logins = self.refreshes = 0
         self.login_answer = None                 # (status, headers) to force
         self.issued = []
+        self.before_answer = lambda: None
+        self.trickle = False
 
         gw = self
 
@@ -43,12 +48,22 @@ class MockGateway:
 
             def _send(self, status, body, headers=None):
                 raw = json.dumps(body).encode()
+                gw.before_answer()
                 self.send_response(status)
                 for k, v in (headers or {}).items():
                     self.send_header(k, v)
                 self.send_header("Content-Length", str(len(raw)))
                 self.end_headers()
-                self.wfile.write(raw)
+                if not gw.trickle:
+                    self.wfile.write(raw)
+                    return
+                try:
+                    for i in range(len(raw)):                    # a byte now and then: no socket timeout ever fires
+                        time.sleep(0.1)
+                        self.wfile.write(raw[i:i + 1])
+                        self.wfile.flush()
+                except OSError:
+                    pass
 
             def _handle(self, method):
                 n = int(self.headers.get("Content-Length") or 0)
@@ -63,6 +78,7 @@ class MockGateway:
                 self._handle("POST")
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.handle_error = lambda *a: None       # a client that gave up is expected in the deadline tests
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
         threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
 
@@ -185,8 +201,8 @@ def toasts(lines):
 def test_first_frame_uses_the_protocol(rig):
     _, port = rig
     lines = port.take()
-    assert lines[:5] == ["PING", "DN 3 8", "D 0 L 0 0 Bedroom lig", "V 0", "D 1 K 1 1 Front door"]
-    assert "D 2 S 1 0 Presence" in lines and "V 2 Clear" in lines
+    assert lines[:5] == ["PING", "DN 4 8", "D 0 L 0 0 Bedroom lig", "V 0", "D 1 K 1 1 Front door"]
+    assert "V 1 Locked" in lines and "D 2 S 1 0 Presence" in lines and "V 2 Clear" in lines
     assert "SN 2" in lines and "S 0 Night" in lines
     assert "Y 1 0 0 0" in lines and lines[-1].startswith("T ")
 
@@ -221,12 +237,14 @@ def test_changed_scene_list_bumps_the_generation(rig, gw, clock):
     assert toasts(out) == ["TOAST Refreshed"] and not [r for r in gw.requests if r[1].endswith("/run")]
 
 
-@pytest.mark.parametrize("kind,idx", [("T", 1), ("S", 1)])
+@pytest.mark.parametrize("kind,idx", [("T", 1), ("T", 3), ("S", 1)])   # lock, 409 on a set, 409 on a scene
 def test_confirm_actions_say_use_the_app_and_never_confirm(rig, gw, kind, idx):
     bridge, port = rig
     out = tap(bridge, port, kind, idx)
     assert toasts(out) == ["TOAST Use the app"]
-    assert gw.devices[1]["state"]["power"] is True
+    assert gw.devices[1]["state"] == {"lock": "locked"} and gw.devices[3]["state"]["power"] is False
+    if idx == 3:
+        assert ("POST", "/devices/ep_00000004/set") in gw.requests
     assert not [r for r in gw.requests if r[1].startswith("/confirmations")]
 
 
@@ -325,6 +343,32 @@ def test_gateway_restart_shows_unknown_then_recovers(rig, gw, clock):
     assert "D 0 L 0 0 Bedroom lig" in port.take() and bridge.up
 
 
+def test_every_line_fits_the_sketch(rig, gw, clock):
+    bridge, port = rig
+    gw.devices[0]["name"] = "N" * 200
+    gw.devices[2]["state"] = {"motion": None}
+    gw.scenes[0]["name"] = "S" * 200
+    port.take()
+    clock.t += pb.SLOW_S
+    bridge.step()
+    out = port.take()
+    assert max(map(len, out)) <= 47                              # LINEMAX 48 in the sketch
+    assert "V 2 --" in out                                       # an empty value would be drawn as ON
+    assert max(len(x) for x in ("Done", "Failed", "Use the app", "Refreshed")) <= 16
+
+
+def test_sync_sends_the_frame_again_a_second_later(rig, gw, clock):
+    bridge, port = rig
+    clock.t += pb.SYNC_MIN_S
+    port.incoming.append(b"HELLO panel1 v1\nSYNC\n")
+    bridge.step()
+    port.take()
+    gw.requests.clear()
+    clock.t += pb.RESEND_S
+    bridge.step()
+    assert any(x.startswith("DN ") for x in port.take()) and gw.requests == []
+
+
 def test_unknown_power_is_not_shown_as_off(rig, gw, clock):
     bridge, port = rig
     gw.devices[0]["state"] = {}
@@ -332,10 +376,6 @@ def test_unknown_power_is_not_shown_as_off(rig, gw, clock):
     clock.t += pb.DEVICES_S
     bridge.step()
     assert "D 0 L u 0 Bedroom lig" in port.take()
-
-
-class Done(Exception):
-    pass
 
 
 @pytest.mark.parametrize("failure", ["read", "write", "gone"])
@@ -407,3 +447,49 @@ def test_probe(gw, clock, capsys):
     out = capsys.readouterr().out
     assert "GET /devices -> 200" in out and "GET /system/health -> 200" in out
     assert PASSWORD not in out and not [t for t in gw.issued if t in out]
+
+
+def test_slow_gateway_never_leaves_the_panel_silent_for_15_s(gw, clock):
+    """Every request takes the whole timeout (simulated on the fake clock), through login, taps, refresh and re-login."""
+    sent = []
+
+    class TimedPort(FakePort):
+        def write(self, data):
+            sent.append(clock.t)
+            super().write(data)
+
+    def slow():
+        clock.t += pb.HTTP_TIMEOUT_S
+
+    gw.before_answer = slow
+    bridge = pb.Bridge(backend(gw, clock), clock=clock)
+    port = TimedPort()
+    bridge.attach(port)
+    started = clock.t
+    bridge.step()
+    for kind, idx in (("T", 0), ("T", 1), ("S", 0)):
+        tap(bridge, port, kind, idx)
+    gw.access.clear()                                    # 401, refresh, retry
+    gw.refresh.clear()                                   # ... refused: login again
+    clock.t += pb.DEVICES_S
+    sent.append(clock.t)
+    bridge.step()
+    gaps = [b - a for a, b in zip([started] + sent, sent)]
+    assert len(gw.requests) > 12 and gw.logins == 2
+    assert max(g for g in gaps if g != pb.DEVICES_S) <= pb.HTTP_TIMEOUT_S + pb.QUIET_S
+    assert pb.HTTP_TIMEOUT_S + pb.QUIET_S < pb.UNO_LINK_TIMEOUT_S / 2
+
+
+@pytest.mark.parametrize("how", ["stall", "trickle"])
+def test_one_request_has_a_total_deadline(gw, how):
+    release = threading.Event()
+    if how == "stall":
+        gw.before_answer = lambda: release.wait(10)
+    else:
+        gw.trickle = True
+    be = pb.GatewayBackend(gw.url, "panel", lambda: PASSWORD, timeout=0.5)
+    began = time.monotonic()
+    with pytest.raises(pb.GatewayDown):
+        be.devices()
+    release.set()
+    assert time.monotonic() - began < 1.5
