@@ -1,0 +1,6 @@
+# v25 is an agent-only update. Copied to ~/edge-agent/deploy/compose.override.yml on the brain, which `docker compose`
+# reads by itself next to compose.yml: the agent runs :v25 while EDGE_TAG=v24 keeps the other services on :v24.
+# Delete this file to go back (deploy/runbooks/v25.md), and before any later release that moves all services.
+services:
+  agent:
+    image: edge-agent/agent:v25
