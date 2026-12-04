@@ -24,7 +24,18 @@ gateway on 127.0.0.1 and a fake serial port.
 
 - Never confirms a `risk: confirm` action: the panel shows "Use the app".
 - A tap sets the opposite of what the screen shows: one write, then one read. A tap on an outdated list does nothing.
+  The list is outdated when devices or scenes are added, removed, renamed or reordered, not when a state changes.
 - Devices are read every 20 s; scenes and service health every 60 s.
+- Only lines that changed are sent. Everything is sent on `SYNC`, after a tap on an outdated list, and when a count or
+  the list changes. Each changed line, and the tapped device's lines, go out once more about 1 s later.
+- Lines are paced: 20 ms apart, 60 ms after one that repaints a tile, 300 ms after a count change. The Uno has a
+  64-byte receive buffer that it does not read while drawing. A full push takes about 0.5 to 1.5 s `[est]`.
+- After an accepted set the new state is shown at once and kept until the gateway reports it, or 10 s. If the set
+  answered `verified: false`, the old value does not end that window. A refused or failed set shows the real state.
+- Online but no `power` (or position): the last value is kept for up to 10 s, then unknown. `online: false` and a lost
+  gateway show at once. While either 10 s window is open, devices are read every 2 s.
+- A line lost anyway (for example during touch calibration) is only repaired when that value changes again or on a
+  full push. `probe_set.ps1` prints what the gateway says about a device after a set.
 - The Uno turns the link dot red after 15 s without a line. A gateway request is cut off after 6 s in total, and a `PING`
   is sent before a request when the line has been quiet for 1 s, so the longest silence is about 7 s.
 - Gateway unreachable or not logged in: devices show as unknown, System shows unknown, and it retries.

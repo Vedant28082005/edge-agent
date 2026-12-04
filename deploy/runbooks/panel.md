@@ -120,7 +120,10 @@ Expected `serial port open`, `logged in`, and no `gateway link down` after it.
 
 1. The link dot goes green and the Bedroom and Living room devices appear, within about 30 s `[est]`. A sketch that
    has never been calibrated asks for the two crosses first.
-2. Tap a light: it switches, the tile follows, the panel shows `Done`. Tap again to switch it back.
+2. Tap a light: it switches, the tile follows within about a second `[est]`, the panel shows `Done`. Tap again to
+   switch it back. Repeat a few times with the fan, and switch it once from the dashboard: the tile follows within 20 s.
+   Run a scene that changes several devices: every tile ends up right. No tile shows `OFFLINE` unless the node really
+   is offline.
 3. Hold a `risk: confirm` device (marked `HOLD`) for 1 s if the panel has one: `Use the app`, and nothing happens.
 4. Run a scene (create one first with `tools\scenes\make-scene.ps1`).
 5. Unplug the Uno, wait 10 s, plug it back: it recovers by itself within about a minute `[est]`.
@@ -142,7 +145,20 @@ ssh -t $brain 'sudo sh ~/edge-agent/panel/install.sh'
 ssh -t $brain 'sudo systemctl restart edge-panel'
 ```
 
+`deploy-panel.ps1` only copies to `~/edge-agent/panel`: without `install.sh` the service keeps running the old file.
 After a password change, run step 5 and then the restart above.
+
+If a tile still shows `OFFLINE` after a tap, see whether the node itself dropped:
+
+```powershell
+ssh $brain 'cd ~/edge-agent/deploy && docker compose logs --since 10m device-hub | grep -E ''is (online|offline)'''
+```
+
+and, from the PC, watch what the gateway says after a set (it really switches the device):
+
+```powershell
+.\tools\panel\probe_set.ps1 -BaseUrl https://homebench.YOURTAILNET.ts.net
+```
 
 ## If the serial port is busy or missing
 

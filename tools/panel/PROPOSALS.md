@@ -38,3 +38,47 @@ Recommended, as its own change. The API already has everything (`GET/POST /scene
   the panel cannot give it.
 
 Until then: `tools\scenes\make-scene.ps1`.
+
+## 5. Read serial between tile redraws (sketch change, not made, not tested)
+
+`loop()` does not read the 64-byte receive buffer while `redraw()` draws. The bridge works around it by pacing; this
+would remove the dependence on guessed redraw times. In `tft_panel.ino`, in `redraw()`, replace
+
+```cpp
+  if (dBody) { drawBody(); dBody = false; dTiles = 0; }
+  else if (dTiles) {
+    for (uint8_t s = 0; s < 6; s++) if (dTiles & (1 << s)) drawTile(s, false);
+    dTiles = 0;
+  }
+```
+
+with (each flag is cleared before drawing, so a line read meanwhile can set it again)
+
+```cpp
+  if (dBody) { dBody = false; dTiles = 0; drawBody(); }
+  else if (dTiles) {
+    for (uint8_t s = 0; s < 6; s++)
+      if (dTiles & (1 << s)) { dTiles &= ~(1 << s); drawTile(s, false); drain(); }
+  }
+```
+
+in `drawBody()`, replace
+
+```cpp
+      for (uint8_t s = 0; s < 6; s++) drawTile(s, false);
+```
+
+with
+
+```cpp
+      for (uint8_t s = 0; s < 6; s++) { drawTile(s, false); drain(); }
+```
+
+and add above `redraw()` (with `void feed(uint8_t c);` declared before it):
+
+```cpp
+void drain() { while (Serial.available()) feed(Serial.read()); }
+```
+
+`drain()` must also be declared before `drawBody()`. A single `fillScreen` or `fillRect` of the body can still take
+longer than 64 bytes last, so the bridge should keep its pacing.

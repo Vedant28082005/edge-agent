@@ -15,6 +15,12 @@ Serial protocol, 115200, one ASCII line per message (defined at the top of firmw
 The panel never confirms a `risk: confirm` action. The password is read from a file or a hidden prompt and is
 never logged or sent to the Uno. One thread handles serial reads, taps and refreshes, so they cannot overlap.
 
+The Uno has a 64-byte receive buffer that it does not read while it redraws, so only lines that changed are sent, a
+few ms apart, and each changed line is sent once more a second later in case it was lost.
+
+After an accepted tap the new state is shown at once and kept until the gateway reports it (or OPTIMISTIC_S). A
+device that is online but reports no value keeps its last one for HOLD_S. Offline and gateway-down show at once.
+
 The Uno shows the link red after 15 s without a line. Every gateway request has a hard total deadline (HTTP_TIMEOUT_S)
 and a PING goes out before a request if the line has been quiet, so a chain of slow requests never adds up to silence.
 """
@@ -37,7 +43,13 @@ log = logging.getLogger("panel")
 MAXDEV, MAXSCN, NAMELEN = 12, 6, 11
 PING_S, DEVICES_S, SLOW_S = 5.0, 20.0, 60.0      # keep-alive, device refresh, scenes + health refresh
 SYNC_MIN_S = 2.0                                 # a chattering Uno cannot make us hammer the gateway
-RESEND_S = 1.0                                   # after SYNC: once more, the Uno may have been busy drawing
+RESEND_S = 1.0                                   # once more: after SYNC, an action or a change
+LINE_GAP_S = 0.02                                # between lines: the Uno buffers only 64 bytes
+TILE_GAP_S = 0.06                                # after a line that repaints a tile: the redraw is slower [est]
+REDRAW_GAP_S = 0.3                               # after a count change the sketch redraws the whole body [est]
+OPTIMISTIC_S = 10.0                              # show the state just set until the gateway reports it
+HOLD_S = 10.0                                    # online but no value: keep the last one this long
+HOLD_POLL_S = 2.0                                # read the devices this often while either of the two is active
 SETTLE_S = 2.5                                   # opening the port resets the Uno
 UNO_LINK_TIMEOUT_S = 15.0                        # the sketch's limit without any line from us
 HTTP_TIMEOUT_S = 6.0                             # whole request; the gateway itself gives up on the hub after 5 s
@@ -55,6 +67,7 @@ class Device:
     state: str               # '1' on/online, '0' off, 'u' offline or unknown
     risky: bool = False
     value: str = ""
+    online: bool = True      # False shows OFFLINE at once; True with state 'u' is held for HOLD_S
 
 
 class NeedsApp(Exception):
@@ -88,7 +101,7 @@ class FakeBackend:
             Device("c1", "Cover", "C", "0"),
             Device("s1", "Presence", "S", "1", value="Clear"),
             Device("k1", "Front door", "K", "1", risky=True),
-            Device("l3", "Test light", "L", "u"),
+            Device("l3", "Test light", "L", "u", online=False),
         ]
         self._s = [("night", "Night"), ("movie", "Movie"), ("away", "Away"), ("all-off", "All off")]
 
@@ -102,7 +115,7 @@ class FakeBackend:
         for d in self._d:
             if d.id == shown.id and d.state in "01" and d.type in "LFO":
                 d.state = "0" if shown.state == "1" else "1"
-                return
+                return True
         raise ActionFailed("device unavailable")
 
     def run_scene(self, scene_id):
@@ -302,7 +315,7 @@ class GatewayBackend:
                 elif typ == "X":
                     s, value = "1", "--"
         return Device(str(it.get("endpoint_id", "")), str(it.get("name", "?")), typ, s,
-                      risky=(it.get("risk") == "confirm"), value=value)
+                      risky=(it.get("risk") == "confirm"), value=value, online=it.get("online") is True)
 
     def devices(self):
         return [self._device(it) for it in self._get_list("/devices") if it.get("endpoint_id")]
@@ -319,9 +332,11 @@ class GatewayBackend:
             raise NeedsApp()
         if st != 200 or j.get("ok") is False:
             raise ActionFailed(f"HTTP {st} {clean(j.get('error', ''), 40) if j.get('error') else ''}".strip())
+        return j
 
     def toggle(self, shown):
-        """Set the opposite of what the panel SHOWS (not of what changed meanwhile). No read before the write."""
+        """Set the opposite of what the panel SHOWS (not of what changed meanwhile). No read before the write.
+        -> False if the hub accepted the command but had not yet read the new state back."""
         if shown.state not in ("0", "1"):
             raise ActionFailed("offline or unknown")
         if shown.type == "K" or (shown.type == "X" and shown.value):      # no power to flip
@@ -331,7 +346,7 @@ class GatewayBackend:
         if shown.type not in ("L", "O", "F", "X"):
             raise ActionFailed("not toggleable from the panel")
         path = "/devices/" + urllib.parse.quote(shown.id, safe="") + "/set"
-        self._action(path, {"capability": "power", "value": shown.state != "1"})
+        return self._action(path, {"capability": "power", "value": shown.state != "1"}).get("verified") is not False
 
     def run_scene(self, scene_id):
         self._action("/scenes/" + urllib.parse.quote(scene_id, safe="") + "/run")
@@ -359,31 +374,44 @@ class GatewayBackend:
 class Bridge:
     """Protocol logic for one serial port at a time. `step()` must be called repeatedly."""
 
-    def __init__(self, backend, clock=time.monotonic, gen=None):
-        self.be, self.clock = backend, clock
+    def __init__(self, backend, clock=time.monotonic, gen=None, sleep=time.sleep):
+        self.be, self.clock, self.sleep = backend, clock, sleep
         self.ser = None
         self.buf = b""
+        self.queue = []                      # (line from the Uno, (devices, scenes) its screen showed then)
         self.gen = random.randrange(256) if gen is None else gen      # an old screen should not match a new process
         self._sig = None
         self.up = False
         self.devs, self.scn = [], []                                  # exactly what the panel was last sent
         self._devices, self._scenes, self._status = [], [], (2, 2, 2, 0)
+        self.sent = {}                       # slot -> line the Uno was last given
+        self.again = {}                      # slot -> when to send that line once more
+        self.optimistic = {}                 # device id -> (state set, until, the hub had read it back)
+        self.known = {}                      # device id -> (state, value) last reported
+        self.missing = {}                    # device id -> online without a value since
         self.next_ping = self.next_devices = self.next_slow = 0.0
         self.resend_at = None
         self.fetched_at = float("-inf")
-        self.sent_at = float("-inf")
+        self.sent_at = self.free_at = float("-inf")
         if hasattr(backend, "heartbeat"):
             backend.heartbeat = self.heartbeat
 
     # ---- serial ----
     def attach(self, port):
-        self.ser, self.buf = port, b""
+        self.ser, self.buf, self.queue = port, b"", []
+        self.sent, self.again = {}, {}                   # a new port: the Uno has nothing
         self.next_ping = self.next_devices = self.next_slow = self.clock()
         self.resend_at = None
+        self.free_at = float("-inf")
 
-    def send(self, line):
+    def send(self, line, pause=LINE_GAP_S):
+        """Write one line, no sooner than the pause asked for by the line before."""
+        wait = self.free_at - self.clock()
+        if wait > 0:
+            self.sleep(wait)
         self.ser.write((line + "\n").encode("ascii", "replace"))
         self.sent_at = self.clock()
+        self.free_at = self.sent_at + pause
 
     def ping(self):
         self.next_ping = self.clock() + PING_S
@@ -393,16 +421,22 @@ class Bridge:
         if self.ser is not None and self.clock() - self.sent_at >= QUIET_S:
             self.ping()
 
+    def _take(self, data):
+        """Queue complete lines, each with what the screen showed when it arrived."""
+        if not data:
+            return
+        self.buf += data
+        while b"\n" in self.buf:
+            raw, self.buf = self.buf.split(b"\n", 1)
+            self.queue.append((raw, (self.devs, self.scn)))
+        if len(self.buf) > MAX_LINE:
+            self.buf = b""
+
     def step(self):
         """One loop turn: read what arrived, then the timers. Serial errors (OSError) go to the caller."""
-        data = self.ser.read(64)
-        if data:
-            self.buf += data
-            while b"\n" in self.buf:
-                raw, self.buf = self.buf.split(b"\n", 1)
-                self._line(raw)
-            if len(self.buf) > MAX_LINE:
-                self.buf = b""
+        self._take(self.ser.read(64))
+        while self.queue:
+            self._line(*self.queue.pop(0))
         now = self.clock()
         if now >= self.next_ping:
             self.ping()
@@ -410,26 +444,26 @@ class Bridge:
             self.refresh()
         elif self.resend_at is not None and now >= self.resend_at:
             self.resend_at = None
-            self.send_frame()                            # no gateway request
+            self.push(full=True, repeat=False)           # no gateway request
+        self._send_again()
 
-    def _line(self, raw):
+    def _line(self, raw, shown):
         line = raw[:MAX_LINE].decode("ascii", "replace").strip()
         if not line or line in ("HB", "PONG") or line.startswith(("RAW", "TST")):
             return
         log.info("<- %r", line[:40])
         try:
-            self.handle(line)
+            self.handle(line, shown)
         except OSError:
             raise
         except Exception as e:                           # a bad line must not stop the bridge
             log.warning("ignored line %r: %s", line[:40], type(e).__name__)
 
     # ---- state ----
-    def refresh(self, slow=False):
-        """Fetch (devices; scenes and health when due or asked) and send the whole list to the panel."""
+    def refresh(self, slow=False, full=False):
+        """Fetch (devices; scenes and health when due or asked) and send what changed (everything if `full`)."""
         now = self.clock()
         slow = slow or now >= self.next_slow or not self.up
-        self.next_devices = now + DEVICES_S
         self.fetched_at = now
         try:
             devices = self.be.devices()
@@ -437,7 +471,7 @@ class Bridge:
                 scenes, status = self.be.scenes(), self.be.status()
                 self._scenes, self._status = scenes, status
                 self.next_slow = now + SLOW_S
-            self._devices = devices
+            self._devices = self._merge(devices)
             if not self.up:
                 log.info("gateway link up")
             if len(devices) > MAXDEV or len(self._scenes) > MAXSCN:
@@ -447,61 +481,152 @@ class Bridge:
             if self.up or self._sig is None:
                 log.warning("gateway link down: %s", e)
             self.up = False
-        self.send_frame()
+            self.optimistic, self.known, self.missing = {}, {}, {}
+        self.next_devices = self._next_read(now)
+        self.push(full=full, repeat=not full)
 
-    def send_frame(self):
+    def _merge(self, devices):
+        """What to show for a fresh device list: the gateway's values, except inside the two short windows."""
+        now = self.clock()
+        ids = {d.id for d in devices}
+        for table in (self.optimistic, self.known, self.missing):
+            for gone in [k for k in table if k not in ids]:
+                del table[gone]
+        out = []
+        for d in devices:
+            if not d.online:                             # offline is news: show it at once
+                for table in (self.optimistic, self.known, self.missing):
+                    table.pop(d.id, None)
+                out.append(d)
+                continue
+            missing = d.state == "u"
+            if missing:
+                self.missing.setdefault(d.id, now)
+            else:
+                self.missing.pop(d.id, None)
+            if d.id in self.optimistic:
+                want, until, verified = self.optimistic[d.id]
+                # an old value is not news when the hub itself said it had not read the new one back yet
+                if now < until and (missing or (d.state != want and not verified)):
+                    out.append(dataclasses.replace(d, state=want, value=""))
+                    continue
+                del self.optimistic[d.id]
+            if not missing:
+                self.known[d.id] = (d.state, d.value)
+            elif d.id in self.known and now - self.missing[d.id] < HOLD_S:
+                d = dataclasses.replace(d, state=self.known[d.id][0], value=self.known[d.id][1])
+            out.append(d)
+        return out
+
+    def _next_read(self, now):
+        ends = [until for _, until, _ in self.optimistic.values()]
+        ends += [t + HOLD_S for k, t in self.missing.items() if k in self.known and now < t + HOLD_S]
+        return min(now + HOLD_POLL_S, *ends) if ends else now + DEVICES_S
+
+    def _frame(self):
+        """-> (devices shown, scenes shown, {slot: line} in sending order)."""
         devs = self._devices[:MAXDEV]
         if not self.up:                                  # never show a last value as current
             devs = [dataclasses.replace(d, state="u", value="") for d in devs]
         scn = self._scenes[:MAXSCN]
-        sig = ([dataclasses.astuple(d) for d in devs], list(scn))
-        if sig != self._sig:                             # new generation only when a list really changed
+        sig = ([(d.id, d.type, d.risky, d.name) for d in devs], list(scn))
+        if sig != self._sig:                             # new generation when the lists change, not their states
             self._sig = sig
             self.gen = (self.gen + 1) % 256
-        self.devs, self.scn = devs, scn
-        self.send(f"DN {len(devs)} {self.gen}")
+        lines = {"DN": f"DN {len(devs)} {self.gen}"}
         for i, d in enumerate(devs):
-            self.send(f"D {i} {d.type} {d.state} {1 if d.risky else 0} {clean(d.name, NAMELEN)}")
-            self.send(f"V {i} {clean(d.value, 6) if d.value else ''}".rstrip())
-        self.send(f"SN {len(scn)}")
+            lines["D", i] = f"D {i} {d.type} {d.state} {1 if d.risky else 0} {clean(d.name, NAMELEN)}"
+            lines["V", i] = f"V {i} {clean(d.value, 6) if d.value else ''}".rstrip()
+        lines["SN"] = f"SN {len(scn)}"
         for i, (_, name) in enumerate(scn):
-            self.send(f"S {i} {clean(name, NAMELEN)}")
+            lines["S", i] = f"S {i} {clean(name, NAMELEN)}"
         llm, vlm, stt, pending = self._status if self.up else (2, 2, 2, 0)
-        self.send(f"Y {llm} {vlm} {stt} {min(int(pending), 9)}")
-        self.send("T " + time.strftime("%H:%M"))
+        lines["Y"] = f"Y {llm} {vlm} {stt} {min(int(pending), 9)}"
+        lines["T"] = "T " + time.strftime("%H:%M")
+        return devs, scn, lines
+
+    def push(self, full=False, repeat=True):
+        """Send the lines that differ from what the Uno was given; all of them if asked, or if a count or the
+        generation changed. With `repeat`, each changed line goes out once more after RESEND_S."""
+        self._take(self.ser.read(self.ser.in_waiting) if getattr(self.ser, "in_waiting", 0) else b"")  # old screen's taps
+        devs, scn, lines = self._frame()
+        full = full or any(self.sent.get(k) != lines[k] for k in ("DN", "SN"))
+        changed = [k for k, line in lines.items() if self.sent.get(k) != line]
+        self.devs, self.scn = devs, scn
+        for k in (lines if full else changed):
+            if k in ("DN", "SN") and self.sent.get(k, "").split()[:2] != lines[k].split()[:2]:
+                pause = REDRAW_GAP_S
+            else:
+                pause = TILE_GAP_S if self._repaints(k) and k in changed else LINE_GAP_S
+            self.send(lines[k], pause)
+        self.sent = lines
+        if full:
+            self.again = {}
+        if repeat:
+            due = self.clock() + RESEND_S
+            self.again.update({k: due for k in changed if k != "T"})
+
+    @staticmethod
+    def _repaints(slot):
+        return isinstance(slot, tuple) and slot[0] in ("D", "V")
+
+    def _send_again(self):
+        now = self.clock()
+        due = {k for k, at in self.again.items() if now >= at}
+        if not due:
+            return
+        self.again = {k: at for k, at in self.again.items() if k not in due}
+        for k, line in self.sent.items():                # frame order; slots that no longer exist are skipped
+            if k in due:                                 # it may have been lost, so it may repaint now
+                self.send(line, TILE_GAP_S if self._repaints(k) else LINE_GAP_S)
 
     # ---- taps ----
-    def handle(self, line):
+    def handle(self, line, shown=None):
+        """`shown` is (devices, scenes) as the screen had them when the line arrived."""
         parts = line.split()
         if parts == ["SYNC"]:
             if self.clock() - self.fetched_at < SYNC_MIN_S:
-                self.send_frame()
+                self.push(full=True, repeat=False)
             else:
-                self.refresh(slow=True)
+                self.refresh(slow=True, full=True)
             self.resend_at = self.clock() + RESEND_S
             return
         if len(parts) != 4 or parts[0] != "A" or parts[1] not in ("T", "S"):
             return                                       # HELLO and unknown lines
         kind, idx, gen = parts[1], int(parts[2]), int(parts[3])
-        if gen != self.gen:                              # the panel was showing an old list: refresh, do nothing
+        if gen != self.gen:                              # the panel has an old list: do nothing, send it all again
             self.send("TOAST Refreshed")
-            self.refresh()
+            self.refresh(full=True)
             return
-        items = self.devs if kind == "T" else self.scn
+        devs, scenes = shown or (self.devs, self.scn)
+        items = devs if kind == "T" else scenes
         if not 0 <= idx < len(items):
             return
+        item = items[idx]
         try:
             if kind == "T":
-                self.be.toggle(items[idx])
+                self._expect(item, self.be.toggle(item))
             else:
-                self.be.run_scene(items[idx][0])
+                self.be.run_scene(item[0])
             self.send("TOAST Done")
-        except NeedsApp:
-            self.send("TOAST Use the app")
-        except (ActionFailed, GatewayDown) as e:
-            log.warning("action failed: %s", e)
-            self.send("TOAST Failed")
+        except (NeedsApp, ActionFailed, GatewayDown) as e:
+            if kind == "T":
+                self.optimistic.pop(item.id, None)       # show what the gateway says, now
+            if isinstance(e, NeedsApp):
+                self.send("TOAST Use the app")
+            else:
+                log.warning("action failed: %s", e)
+                self.send("TOAST Failed")
         self.refresh()
+        if kind == "T":                                  # the Uno may have been redrawing: this device once more
+            self.again["D", idx] = self.again["V", idx] = self.clock() + RESEND_S
+
+    def _expect(self, item, verified):
+        """The set was accepted: show the new state at once, before reading it back."""
+        want = "0" if item.state == "1" else "1"
+        self.optimistic[item.id] = (want, self.clock() + OPTIMISTIC_S, verified)
+        self._devices = [dataclasses.replace(d, state=want, value="") if d.id == item.id else d for d in self._devices]
+        self.push()
 
 
 def serve(open_port, bridge, stop=lambda: False, sleep=time.sleep, alive=lambda: True):
