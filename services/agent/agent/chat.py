@@ -19,6 +19,7 @@ from .executor import READ_TOOLS, CallOutcome, Executor, Metrics
 from .llm import LlmBusy, LlmError
 from .planner import Plan, Planner
 from .prompt import PromptBudgetError, PromptBuilder, render_result
+from .sched.comfort import comfort_request
 from .render import ambient_clarifying_text, ambient_proposal_text, describe_outcomes, describe_reads
 from .reply import (CAPABILITY_TEXT, ack_reply, capability_text, chat_message, finish_chat_text, is_bare_ack,
                     is_conversation_turn, malformed_say, phrase_verdict, read_facts, read_messages, say_verdict)
@@ -356,6 +357,8 @@ class ChatService:
         if pending and pending.get("kind") == "disambig":
             # (S15 A3) the answer to "which one do you mean?": re-run the original request on exactly the device(s) named
             return await self.sched.answer_which(ctx, text, pending, trace) if self.sched else None
+        if pending and pending.get("kind") == "comfort":
+            return await self.sched.answer_comfort(ctx, text, pending, trace) if self.sched else None
         if pending and pending.get("eps") and self.sched is not None and self.sched.cfg.deterministic_fixes:
             return await self.sched.answer_ambient_choice(ctx, text, pending, trace)     # (S15) "fan" after "Thermostat or Fan?"
         if not pending or not is_short_confirmation(text):
@@ -487,6 +490,8 @@ class ChatService:
         unchanged. The model still gets the original text."""
         m = self._IT_RE.search(text)
         if self.sched is None or not self.sched.cfg.deterministic_fixes or not m or mentions_device(text[:m.start()], reg):
+            return text
+        if comfort_request(text, reg) is not None:                        # "it is dark": that "it" is not a device
             return text
         eps = self._last_acted(ctx, reg)
         if len(eps) != 1:

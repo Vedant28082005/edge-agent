@@ -1,6 +1,6 @@
 # S15 evaluation harness
 
-Runs ~45 phrases (commands, relative "it", ambiguous, room/group, reads, chat, comfort, unknown device, partial, guest, injection) against a
+Runs ~60 phrases (commands, relative "it", ambiguous, room/group, reads, chat, comfort, unknown device, partial, guest, injection) against a
 **live agent through the gateway**, from the PC, and writes a CSV: `config, id, step, category, role, phrase, route, decision, tools_called,
 correct, wrong_device, latency_ms, server_latency_ms, prompt_eval_tokens, cache_hit_tokens, llm_calls, reply, notes, config_flags, req_id`.
 

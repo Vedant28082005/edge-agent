@@ -61,7 +61,7 @@ def test_roles_use_the_real_names_and_the_phrase_file_expands_fully():
     assert roles.vars["fan_speed"] == "3" and roles.vars["fan_speed_hi"] == "5" and roles.vars["bogus_room"] == "garage"
     raw = json.loads((TOOLS / "phrases.json").read_text(encoding="utf-8"))
     ids = [c["id"] for c in raw]
-    assert len(ids) == len(set(ids)) and 40 <= sum(len(c["steps"]) for c in raw) <= 60
+    assert len(ids) == len(set(ids)) and 40 <= sum(len(c["steps"]) for c in raw) <= 70
     assert {c["cat"] for c in raw} >= {"command", "relative", "ambiguous", "room-group", "read", "chat", "comfort", "unknown", "partial", "guest", "injection"}
     cases = ek.expand(raw, roles)
     assert [c.id for c in cases if c.skip] == [], "every case must be runnable on a registry with these device types"

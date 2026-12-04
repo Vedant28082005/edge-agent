@@ -203,6 +203,10 @@ Each trace records `route_mode`, `text_source` (`model`|`agent`) and `say_verdic
   model plan that writes to a device the user neither named nor clearly referred to (type word, room, "everything", "it", comfort
   complaint, scene name) is rejected whole (trace fallback `unnamed_target`). Greetings, thanks, a joke, "what can you control" and
   requests to ignore or reveal the instructions are answered without the model.
+- Comfort phrases (`deterministic_fixes`, `sched/comfort.py`): a whole message saying it is cold, hot, dark, bright, stuffy or noisy
+  (optionally naming a room) gets a fixed offer with registry names and no model call; nothing runs until "yes" or a device name.
+  cold: heat on a thermostat or a plug named heater, else close a cover; hot: fan or thermostat cool; dark/bright: lights on/off;
+  stuffy/noisy: fan on/off. Offline devices are not offered; device state is not read first.
 - Start-up and shutdown (always): the agent serves even when the hub or llama-server is not up yet, and retries the registry load and the
   prefix warm-up with backoff (1 s to 30 s). `/v1/health` reports `hub: down` until the registry has been read. On SIGTERM open requests
   (including `/v1/events`) get 3 s.

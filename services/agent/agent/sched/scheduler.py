@@ -24,10 +24,11 @@ from ..reply import capability_text
 from ..util import clean_label
 from ..reqctx import ReqCtx
 from ..schema import (ambient_default_call, ambient_domain_devices, ambient_request_signal, ensure_power_dependency,
-                      validate_call)
+                      is_short_confirmation, validate_call)
 from ..scope import UNRESTRICTED, Scope
 from ..store import Store
 from ..views import ScopedViews
+from .comfort import NOTHING, comfort_offer, comfort_request, offer_text
 from .config import SchedConfig
 from .intents import is_identity_intent, is_list_intent, smalltalk_kind
 from .grammar import ConstraintCache, ConstraintSchema, make_backend
@@ -106,6 +107,9 @@ class Scheduler:
         kind = smalltalk_kind(text) if self.cfg.deterministic_fixes else None
         if kind is not None and not (kind == "capability" and self.cfg.allows_fast("list")):
             return self._smalltalk(ctx, kind, trace)
+        offered = self._comfort(ctx, text, trace)
+        if offered is not None:
+            return offered
         if self.cfg.deterministic_fixes and ctx.role != "guest":
             asked = self._ask_which(ctx, text, trace)
             if asked is not None:
@@ -135,6 +139,63 @@ class Scheduler:
         if kind == "greet":
             return Routed(text=f"Hello! {capability_text(reg)} What would you like?")
         return Routed(text=SMALLTALK_TEXT.get(kind) or capability_text(reg))
+
+    def _comfort(self, ctx: ReqCtx, text: str, trace: TurnTrace) -> Routed | None:
+        """(v26) "I'm cold" / "it's too dark": a fixed offer, no model and no device I/O; `answer_comfort` acts on the reply."""
+        cfg = self.cfg
+        if not (cfg.deterministic_fixes and cfg.fast_path and cfg.route_mode != "llm_first") or self.executor is None:
+            return None
+        reg = self.views.get(ctx.scope).registry
+        found = comfort_request(text, reg)
+        if found is None or not reg.devices:
+            return None
+        kind, room = found
+        trace.fast_reason, trace.confidence = "comfort_" + kind, 1.0
+        trace.route, trace.sse_route, trace.source = "fast", "fast", "fast_path"
+        if ctx.role == "guest":
+            trace.route, trace.outcome = "denied", "denied"
+            return Routed(text=GUEST_DENIED_TEXT)
+        options = comfort_offer(kind, room, reg)
+        if not options:
+            return Routed(text=NOTHING[kind])
+        eps = [d.endpoint_id for d, _ in options]
+        self.store.set_pending(ctx.user_id, ctx.session_id, {"kind": "comfort", "eps": eps,
+                                                             "calls": {d.endpoint_id: call for d, call in options}})
+        trace.candidates = [[e, 1.0] for e in eps[:5]]
+        if len(options) > 1:
+            self.executor.metrics.ambient_clarifications += 1
+            trace.outcome = "clarify"
+        return Routed(text=offer_text(options, reg))
+
+    async def answer_comfort(self, ctx: ReqCtx, text: str, pending: dict, trace: TurnTrace | None) -> Routed | None:
+        """(v26) The reply to a comfort offer. Only the offered call(s) can run: "yes" to a single offer, or the name of one of
+        several. "no" drops it; any other message is a new one (None)."""
+        reg = self.views.get(ctx.scope).registry
+        devs = [reg.devices[e] for e in pending.get("eps", []) if e in reg.devices]
+        if not devs or self.executor is None or ctx.role == "guest":
+            return None
+        toks = [t for t in strip_polite(normalise(text)).split() if t not in FILLER]
+        yes = bool(toks) and len(toks) <= 3 and is_short_confirmation(" ".join(toks))
+        if toks and set(toks) <= self._CANCEL:
+            return Routed(text="OK, cancelled. Nothing was changed.")
+        chosen = devs if yes and len(devs) == 1 else self.pick_candidates(text, devs)
+        if len(chosen) != 1:
+            if len(devs) == 1:
+                return None
+            question = ambient_clarifying_text("comfort", reg, devs)
+            if yes:
+                self.store.set_pending(ctx.user_id, ctx.session_id, pending)
+                return Routed(text=question)
+            if comfort_request(text, reg) is not None:
+                return None                                     # a different complaint replaces this one
+            return self.unanswered(ctx, text, pending, reg, devs, question)
+        calls = ensure_power_dependency([pending["calls"][chosen[0].endpoint_id]], reg)
+        ctx.reason = f"user accepted a comfort offer: {text[:80]}"
+        if trace is not None:
+            trace.route, trace.sse_route, trace.source, trace.fast_reason = "fast", "fast", "fast_path", "comfort_accept"
+            trace.note_calls(calls)
+        outs = await self.executor.run_calls(ctx, calls)
+        return Routed(outs=outs, say=describe_outcomes(outs, reg))
 
     async def _fast(self, ctx: ReqCtx, text: str, trace: TurnTrace) -> Routed | None:
         reg = self._view(ctx)
