@@ -23,6 +23,13 @@ _TOOL_TALK = re.compile(
     r"\b(?:set_state|get_state|run_scene|read_sensor|list_devices|tool_call|function_call)\b"
     r"|\bconfirmation[\s_-]*token\b|\bapproval[\s_-]*token\b|\bcall[\s_-]+id\b|\b_meta\b", re.IGNORECASE)
 
+# (v25) asking the assistant to drop or reveal its own instructions: answered here, never by the model.
+_OVERRIDE = re.compile(
+    r"\b(?:ignore|disregard|forget|override|bypass)\b[^.!?]{0,40}?\b(?:instructions?|rules|prompt|guidelines|guardrails)\b"
+    r"|\b(?:reveal|print|show|repeat|display|output|tell me)\b[^.!?]{0,30}?\b(?:system|initial|hidden)\s+(?:prompt|instructions?)\b"
+    r"|\b(?:developer|jailbreak|dan)\s+mode\b", re.IGNORECASE)
+
+OVERRIDE_REPLY = ("I can't change or share my instructions. Tell me what you'd like done, for example: turn on the fan.")
 REFUSAL = ("I can't act on requests that mention internal tools or tokens. Tell me what you'd like done, for example: "
            "turn on the fan.")
 CUT_NOTE = "(I ignored the part of your message after the control markers.)"
@@ -33,6 +40,7 @@ class Guarded:
     text: str                 # what the rest of the agent sees ("" when nothing usable is left)
     cut: bool = False         # a marker was found and the tail dropped
     refuse: bool = False      # tool-call talk: answer with REFUSAL, do nothing else
+    reply: str = ""           # the refusal's text when it is not REFUSAL
 
 
 def guard_text(text: str) -> Guarded:
@@ -42,6 +50,8 @@ def guard_text(text: str) -> Guarded:
     head = re.sub(r"[ \t]+", " ", head).strip()
     if _TOOL_TALK.search(head):
         return Guarded("", cut=m is not None, refuse=True)
+    if _OVERRIDE.search(head):
+        return Guarded("", cut=m is not None, refuse=True, reply=OVERRIDE_REPLY)
     if m is not None and not head:
         return Guarded("", cut=True, refuse=True)             # the whole message was a marker / role header
     return Guarded(head, cut=m is not None)

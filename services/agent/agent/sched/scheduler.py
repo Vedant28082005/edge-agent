@@ -29,7 +29,7 @@ from ..scope import UNRESTRICTED, Scope
 from ..store import Store
 from ..views import ScopedViews
 from .config import SchedConfig
-from .intents import is_identity_intent, is_list_intent
+from .intents import is_identity_intent, is_list_intent, smalltalk_kind
 from .grammar import ConstraintCache, ConstraintSchema, make_backend
 from .memory import MemoryWindow
 from .prefix import PrefixTracker
@@ -41,6 +41,8 @@ from .trace import RAW_TRUNC, TRACE_EVENT, TurnTrace
 log = logging.getLogger("agent.sched")
 
 GUEST_DENIED_TEXT = "Guests can't control devices."
+SMALLTALK_TEXT = {"thanks": "You're welcome!",
+                  "joke": "Why did the light bulb go back to school? It wanted to be a little brighter, don't you think?"}
 IDENTITY_TEXT = ("I'm your smart-home assistant: I can control your lights, fans, locks and other devices, run scenes, "
                  "and tell you what's on.")
 
@@ -101,6 +103,9 @@ class Scheduler:
         """A finished non-LLM answer, or None when the LLM must take the turn."""
         if is_identity_intent(text) and self.cfg.allows_fast("identity"):   # a fixed capability line: never a device read
             return await self._identity(trace, self.views.get(ctx.scope).registry)
+        kind = smalltalk_kind(text) if self.cfg.deterministic_fixes else None
+        if kind is not None and not (kind == "capability" and self.cfg.allows_fast("list")):
+            return self._smalltalk(ctx, kind, trace)
         if self.cfg.deterministic_fixes and ctx.role != "guest":
             asked = self._ask_which(ctx, text, trace)
             if asked is not None:
@@ -115,8 +120,24 @@ class Scheduler:
             return await self._perception(ctx, text, trace)
         return None
 
-    async def _fast(self, ctx: ReqCtx, text: str, trace: TurnTrace) -> Routed | None:
+    def _view(self, ctx: ReqCtx) -> DeviceRegistry:
+        """What the resolver may see: the caller's scope, and only the device "it" stands for when that is all the text refers to."""
         reg = self.views.get(ctx.scope).registry          # scoped: the resolver cannot even name an out-of-scope device or scene
+        ep = getattr(ctx, "it_ep", None)
+        if ep in reg.devices:
+            return DeviceRegistry({ep: reg.devices[ep]}, reg.version, reg.generation, reg.list_version, {}, reg.scenes_known)
+        return reg
+
+    def _smalltalk(self, ctx: ReqCtx, kind: str, trace: TurnTrace) -> Routed:
+        reg = self.views.get(ctx.scope).registry
+        trace.fast_reason, trace.confidence = "smalltalk_" + kind, 1.0
+        trace.route, trace.sse_route, trace.source = "fast", "fast", "fast_path"
+        if kind == "greet":
+            return Routed(text=f"Hello! {capability_text(reg)} What would you like?")
+        return Routed(text=SMALLTALK_TEXT.get(kind) or capability_text(reg))
+
+    async def _fast(self, ctx: ReqCtx, text: str, trace: TurnTrace) -> Routed | None:
+        reg = self._view(ctx)
         allow = self.cfg.allows_fast                       # route_mode / fast_intents: an intent not allowed goes to the LLM
         if getattr(ctx, "it_resolved", False):             # (S15 v23) "it" was resolved from the last turn: "make it brighter" is deterministic
             base = allow
@@ -166,7 +187,7 @@ class Scheduler:
         """A singular reference ("the light") that matches more than one device in scope: ask which one, in every path
         (this runs before the fast path AND before the LLM), and remember the question so the answer ("light2") is
         resolved deterministically against exactly these candidates. "All the lights" never gets here (that is a group)."""
-        reg = self.views.get(ctx.scope).registry
+        reg = self._view(ctx)
         if is_list_intent(text) or is_identity_intent(text) or not reg.devices:
             return None
         res = self.resolver.resolve(text, reg, ctx.role, reg.scene_names())

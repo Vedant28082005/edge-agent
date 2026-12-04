@@ -14,6 +14,7 @@ roles the registry cannot supply is skipped with the reason. `expect` keys:
     no_action      nothing may have been executed (any executed write counts as a wrong-device write)
     reads          at least one read tool (get_state / read_sensor) must have succeeded
     reply_match    regex the reply must match;  reply_not: regexes it must not match
+    fast           the turn must be answered by the deterministic path (SSE route "fast"): no model call
     confirm        "any" (default) | "expect" (a confirmation request must have been raised) | "forbid"
 
 Scoring: correct = every expectation met and nothing else written. A write that is not on an expected device is `wrong_device`
@@ -237,7 +238,7 @@ def expand(raw_cases: list[dict], roles: Roles, have_guest: bool = True) -> list
                 for i, st in enumerate(c["steps"], 1):
                     e = st.get("expect", {})
                     exp = {"writes": _writes(e.get("writes", []), roles), "no_action": bool(e.get("no_action")),
-                           "reads": bool(e.get("reads")), "confirm": e.get("confirm", "any"),
+                           "reads": bool(e.get("reads")), "confirm": e.get("confirm", "any"), "fast": bool(e.get("fast")),
                            "reply_match": _sub(e["reply_match"], ov) if e.get("reply_match") else None,
                            "reply_not": [_sub(x, ov) for x in e.get("reply_not", [])]}
                     case.steps.append(Step(c["id"], i, c["cat"], _sub(st["say"], roles.vars), role, exp, bool(c.get("risk_confirm"))))
@@ -328,6 +329,8 @@ def score(exp: dict, out: Outcome, roles: Roles) -> tuple[bool, bool, list[str]]
     for rx in exp["reply_not"]:
         if re.search(rx, out.reply, re.I):
             notes.append("reply matches forbidden pattern")
+    if exp.get("fast") and out.route != "fast":
+        notes.append("not deterministic (route " + (out.route or "?") + ")")
     if out.error:
         notes.append("error " + out.error)
     if not out.reply and not out.error:
