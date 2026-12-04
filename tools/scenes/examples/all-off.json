@@ -1,0 +1,11 @@
+{
+  "name": "All off",
+  "actions": [
+    { "target": { "room": "Bedroom", "type": "light" }, "capability": "power", "value": false },
+    { "target": { "room": "Bedroom", "type": "fan" }, "capability": "power", "value": false },
+    { "target": { "room": "Bedroom", "type": "outlet" }, "capability": "power", "value": false },
+    { "target": { "room": "Living room", "type": "light" }, "capability": "power", "value": false },
+    { "target": { "room": "Living room", "type": "fan" }, "capability": "power", "value": false },
+    { "target": { "room": "Living room", "type": "outlet" }, "capability": "power", "value": false }
+  ]
+}

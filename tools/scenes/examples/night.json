@@ -1,0 +1,8 @@
+{
+  "name": "Night",
+  "actions": [
+    { "device": "Bedroom light", "capability": "power", "value": false },
+    { "device": "Fan", "capability": "power", "value": false },
+    { "device": "Lamp", "capability": "power", "value": false }
+  ]
+}
