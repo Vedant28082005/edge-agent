@@ -25,6 +25,7 @@ from ..devices import Device, DeviceRegistry
 from ..render import join_names
 from ..schema import _ACTION_VERBS, _is_off_like, ensure_power_dependency, validate_call
 from .config import SchedConfig
+from .targets import exact_name, says_name
 from .text import (FILLER, NEGATION, PREP, QUANT, QUESTION, RELATIVE, TEMPORAL, TYPE_SYN, is_type_word, normalise,
                    score_device, stem, strip_polite)
 
@@ -158,6 +159,27 @@ class FastPathResolver:
                                   1.0, "value_out_of_range", "value")
         return self._device_plan(cmd, reg, role, text)
 
+    def _ranked(self, xs: list[str], reg: DeviceRegistry, singular: bool = True) -> list:
+        """(score, device) for every device the target words hit, best first. For a singular reference that IS a device's
+        full name ("bedroom light"), only that device: another one explained by its room and type is not a match."""
+        scored = [(sc, d) for d in reg.devices.values() for sc, ident in (score_device(xs, d),) if sc > 0 and ident]
+        scored.sort(key=lambda t: (-t[0], t[1].endpoint_id))
+        if singular and self.cfg.deterministic_fixes:
+            named = [t for t in scored if exact_name(xs, t[1])]
+            if named:
+                return named
+        return scored
+
+    def _no_setting(self, cmd: "_Cmd", d: Device, conf: float, cands: list) -> "Resolution | None":
+        """The user named `d` and it has no such setting: say so. Never hand the turn on to pick some other device."""
+        cap = cmd.cap or self._auto_cap(d) or _DEFAULT_CAP.get(d.type)
+        c = d.cap(cap) if cap else None
+        if cmd.kind != "value" or (c is not None and c.kind == "actuator"):
+            return None
+        label = (cap or "level").replace("_", " ")
+        return Resolution(PLAN, [], f"{d.name} has no {label} setting, so I changed nothing.", conf, "value_unsupported",
+                          "value", cands)
+
     # ------------------------------------------------------------------------------------------ status questions (S8j)
     def resolve_status(self, text: str, reg: DeviceRegistry) -> Resolution | None:
         """"what is the device status?" / "how is the ceiling light?" / "what's the status of all the devices?" --
@@ -180,8 +202,7 @@ class FastPathResolver:
             if len(eps) > self.cfg.fast_max_group:
                 return None
         else:
-            scored = [(sc, d) for d in reg.devices.values() for sc, ident in (score_device(xs, d),) if sc > 0 and ident]
-            scored.sort(key=lambda t: (-t[0], t[1].endpoint_id))
+            scored = self._ranked(xs, reg)
             if not scored:
                 return None
             top = scored[0][0]
@@ -236,8 +257,7 @@ class FastPathResolver:
         xs = self._clean([t for t in toks if t not in QUESTION and t not in drop])
         if not xs:
             return None
-        scored = [(sc, d) for d in reg.devices.values() for sc, ident in (score_device(xs, d),) if sc > 0 and ident]
-        scored.sort(key=lambda t: (-t[0], t[1].endpoint_id))
+        scored = self._ranked(xs, reg)
         if not scored:
             return None
         top = scored[0][0]
@@ -535,8 +555,7 @@ class FastPathResolver:
         xs = list(cmd.rest)
         if not xs:
             return _fall("no_target", "relative")
-        scored = [(sc, d) for d in reg.devices.values() for sc, ident in (score_device(xs, d),) if sc > 0 and ident]
-        scored.sort(key=lambda t: (-t[0], t[1].endpoint_id))
+        scored = self._ranked(xs, reg)
         cands = [(d.endpoint_id, round(sc, 3)) for sc, d in scored[:5]]
         if not scored:
             return self._unknown_fall("no_match", "relative", xs, cands)
@@ -579,12 +598,7 @@ class FastPathResolver:
         xs = list(cmd.rest)
         if not xs:
             return _fall("no_target", intent)
-        scored = []
-        for d in reg.devices.values():
-            sc, ident = score_device(xs, d)
-            if sc > 0 and ident:
-                scored.append((sc, d))
-        scored.sort(key=lambda t: (-t[0], t[1].endpoint_id))
+        scored = self._ranked(xs, reg, singular=not group)
         cands = [(d.endpoint_id, round(sc, 3)) for sc, d in scored[:5]]
         if not scored:
             return self._unknown_fall("no_match", intent, xs, cands)
@@ -625,6 +639,10 @@ class FastPathResolver:
                     bad = self._range_text(cmd, winners[0])
                     if bad:
                         return Resolution(PLAN, [], bad, conf, "value_out_of_range", "value", cands)
+                    if role != "guest" and says_name(xs, winners[0]):
+                        none = self._no_setting(cmd, winners[0], conf, cands)
+                        if none is not None:
+                            return none
                 return _fall("capability_missing", intent, cands, conf)
             members = winners
         if role == "guest":
@@ -798,12 +816,14 @@ class FastPathResolver:
         for power_cmd, value_cmd in ((cmds[0], cmds[1]), (cmds[1], cmds[0])):
             if power_cmd.kind != "power" or power_cmd.value is not True or value_cmd.kind not in ("value", "mode"):
                 continue
-            pronoun = {"it", "them", "this", "that"}
-            xs = [t for t in value_cmd.rest if t not in pronoun] or [t for t in power_cmd.rest if t not in pronoun]
+            powered = [t for t in power_cmd.rest if t not in _PRONOUN]
+            valued = [t for t in value_cmd.rest if t not in _PRONOUN]
+            if powered and valued and powered != valued:
+                return None                        # two targets ("turn on the fan and set the light to 40%"): not this shape
+            xs = valued or powered
             if not xs:
                 return None
-            scored = sorted(((sc, d) for d in reg.devices.values() for sc, ident in (score_device(xs, d),) if sc > 0 and ident),
-                            key=lambda t: (-t[0], t[1].endpoint_id))
+            scored = self._ranked(xs, reg)
             if not scored:
                 return None
             top = scored[0][0]
@@ -819,6 +839,8 @@ class FastPathResolver:
                 return None
             d = scored[0][1]
             tool_args = self._call_for(value_cmd, d)
+            if tool_args is None and self.cfg.deterministic_fixes and role != "guest" and says_name(xs, d):
+                return self._no_setting(value_cmd, d, top, [(d.endpoint_id, top)])
             if tool_args is None or _is_off_like(tool_args[1]):
                 return None
             if d.cap("power") is None or d.cap("power").kind != "actuator" or d.cap("power").type != "bool":

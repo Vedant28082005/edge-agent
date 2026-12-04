@@ -266,6 +266,7 @@ async def test_the_runner_flags_a_wrong_device_the_model_chose(tmp_path, monkeyp
     try:
         # llm_first: the model decides everything; it switches the LIGHT when asked for the outlet
         e.agent.sched.cfg.route_mode = "llm_first"
+        monkeypatch.setattr("agent.chat.unnamed_writes", lambda *a, **k: [])      # v25 blocks this write; here the HARNESS is under test
         e.llm.script.append((r"switch on the Outlet1", {"calls": [{"tool": "set_state", "args": {"endpoint_id": "ep_c0000001", "capability": "power", "value": True}}]}))
         await run_harness(monkeypatch, run_args(url, tmp_path / "wrong", only="cmd-outlet-on"))
         row = read_csv(str(tmp_path / "wrong.csv"))[0]

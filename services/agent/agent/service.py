@@ -17,7 +17,7 @@ from .events import (HUB_NODE_STATUS, HUB_REGISTRY_CHANGED, HUB_SETTLE_TIMEOUT, 
                      Event, EventBus, RulesEngine)
 from .executor import Executor, Metrics
 from . import homebench
-from .hub_client import HubEventStream, McpClient
+from .hub_client import HubEventStream, HubUnavailable, McpClient
 from .llm import Llm, LlmError
 from .evring import EventRing, RingNotifier
 from .notify import Notifier
@@ -38,6 +38,7 @@ from .views import ScopedViews
 
 log = logging.getLogger("agent")
 
+RETRY_BASE_S, RETRY_MAX_S = 1.0, 30.0      # backoff for the hub registry and the prefix warm-up (neither ever gives up)
 SCOPE_MEMORY_S = 1800.0      # how long a user's last chat scope may serve an approved Retry the agent never saw
 
 
@@ -53,6 +54,10 @@ class Agent:
         self.mock = False
         self.node_clients: list = []
         self._health_task: asyncio.Task | None = None
+        self._connect_task: asyncio.Task | None = None
+        self._warm_task: asyncio.Task | None = None
+        self._registry_loaded = False
+        self.retry_base_s, self.retry_max_s = RETRY_BASE_S, RETRY_MAX_S
         self.registry = DeviceRegistry()
         self.bus = EventBus()
         self.llm = llm
@@ -131,11 +136,30 @@ class Agent:
         self.llm.prefix_cache = self.sched_cfg.prefix_cache
 
     def _on_registry_changed(self) -> None:
+        self._registry_loaded = True
         if self.builder.rebuild_prefix() and self.cfg.warm_prefix:
-            self._spawn(self._warm_prefix())      # (S8i) new prefix bytes: warm slot 0's KV cache before the first real turn
+            if self._warm_task is not None:
+                self._warm_task.cancel()          # it was warming bytes that no longer exist
+            # (S8i) new prefix bytes: warm slot 0's KV cache before the first real turn
+            self._warm_task = self._spawn(self._warm_until_done())
         self.plan_schema()
 
-    async def _warm_prefix(self) -> None:
+    async def _warm_until_done(self) -> None:
+        """llama-server is often still loading the model when we start (power cycle): retry with backoff until it answers."""
+        delay = self.retry_base_s
+        while not await self._warm_prefix():
+            await asyncio.sleep(delay)
+            delay = min(self.retry_max_s, delay * 2)
+            if self.builder.say and not self.builder.model_name:        # the lookup at start failed for the same reason
+                try:
+                    name = await self._model_name()
+                    if name:
+                        self.builder.model_name = name
+                        self.builder.rebuild_prefix()
+                except Exception:
+                    log.warning("model name lookup failed; the fact line omits it", exc_info=True)
+
+    async def _warm_prefix(self) -> bool:
         """One throwaway request on `id_slot` 0 -- the only slot the LLM client ever uses -- with the CURRENT prefix
         bytes and a one-word user turn, so llama-server's prefix (KV) cache for it is populated by the time a real
         user message arrives, instead of paying that cost on the first real turn. Fire-and-forget: a slow or
@@ -144,10 +168,12 @@ class Agent:
         try:
             await self.llm.complete([{"role": "system", "content": self.builder.prefix},
                                      {"role": "user", "content": "User: hello"}], None)
+            return True
         except LlmError:
             log.warning("prefix warmup request failed (llama-server unavailable?)")
         except Exception:
             log.exception("prefix warmup failed")
+        return False
 
     # ------------------------------------------------------------------------------------------ lifecycle
     async def start(self) -> None:
@@ -158,15 +184,56 @@ class Agent:
             except Exception:
                 log.warning("model name lookup failed; the fact line omits it", exc_info=True)
         if self.hub:
-            await self.hub.verify_tools()
-            await self.loader.reload()
+            try:
+                await self._load_registry()
+            except HubUnavailable as e:           # after a power cycle the hub may come up after us: serve, and keep trying
+                log.warning("device hub not ready, retrying: %s", e)
+                self._retry_registry()
         if self.stream:
             self.stream.start()
         if self.node_clients and self._health_task is None:
             self._health_task = asyncio.get_running_loop().create_task(
                 health_poll_loop(self.node_clients, self.sched.router.avail))
 
+    async def _load_registry(self) -> None:
+        """Read the registry from the hub; HubUnavailable unless this process really holds it afterwards."""
+        if not self._registry_loaded:
+            await self.hub.verify_tools()
+        before = self.registry.generation
+        await self.loader.reload()
+        if self.registry.generation == before:
+            raise HubUnavailable("the registry could not be read")
+
+    async def _reload(self, version: int | None = None) -> None:
+        try:
+            await self.loader.reload(version)
+        except HubUnavailable as e:
+            log.warning("registry reload failed, retrying: %s", e)
+            self._retry_registry()
+
+    def _retry_registry(self) -> None:
+        if self._connect_task is None or self._connect_task.done():
+            self._connect_task = self._spawn(self._reconnect())
+
+    async def _reconnect(self) -> None:
+        delay = self.retry_base_s
+        while True:
+            await asyncio.sleep(delay)
+            try:
+                await self._load_registry()
+                log.info("device registry loaded (%d devices)", len(self.registry.devices))
+                return
+            except HubUnavailable as e:
+                log.warning("device hub still not ready: %s", e)
+            except Exception:
+                log.exception("registry load failed")
+            delay = min(self.retry_max_s, delay * 2)
+
     async def stop(self) -> None:
+        for t in (self._connect_task, self._warm_task):
+            if t is not None and not t.done():
+                t.cancel()
+                await asyncio.wait({t}, timeout=1.0)
         if self._health_task:
             self._health_task.cancel()
             try:
@@ -187,15 +254,15 @@ class Agent:
         self.bus.publish(Event("hub." + etype, data, source="device-hub"))
 
     async def _on_hello(self, version: int | None, resync: bool) -> None:
-        if resync or (version is not None and version != self.registry.version):
-            await self.loader.reload(version)
+        if resync or not self._registry_loaded or (version is not None and version != self.registry.version):
+            await self._reload(version)
 
     async def _h_registry(self, ev: Event) -> None:
         v = ev.data.get("version")
-        await self.loader.reload(v if isinstance(v, int) else None)
+        await self._reload(v if isinstance(v, int) else None)
 
     async def _h_node_status(self, ev: Event) -> None:
-        await self.loader.reload()          # list_devices carries no node id, so refresh `online` by reloading
+        await self._reload()                # list_devices carries no node id, so refresh `online` by reloading
 
     async def _h_settle(self, ev: Event) -> None:
         await self.settles.on_hub_event(ev.type.removeprefix("hub."), ev.data)
@@ -273,10 +340,11 @@ class Agent:
             return 202, {"accepted": True, "note": "already handled"}
         return 404, {"error": "unknown_request"}
 
-    def _spawn(self, coro) -> None:
+    def _spawn(self, coro) -> asyncio.Task:
         t = asyncio.get_running_loop().create_task(coro)
         self._bg.add(t)
         t.add_done_callback(self._bg.discard)
+        return t
 
     async def _run_standalone(self, user_id: str, request_id: str, action: dict, token: str, role: str = "member") -> None:
         c = self.cfg
@@ -301,7 +369,7 @@ class Agent:
         else:
             try:
                 await self.hub.list_tools()
-                hub = "up"
+                hub = "up" if self._registry_loaded else "down"      # reachable is not enough: we must hold its devices
             except Exception:
                 hub = "down"
         return {"ok": llm in ("up", "mock") and hub in ("up", "mock"), "llm": llm, "hub": hub}

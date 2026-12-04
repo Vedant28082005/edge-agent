@@ -34,3 +34,21 @@ def is_list_intent(text: str) -> bool:
 def is_identity_intent(text: str) -> bool:
     s = _norm(text)
     return bool(s) and len(s) <= 80 and any(rx.fullmatch(s) for rx in _IDENTITY_RES)
+
+
+# (v25) small talk: answered by fixed text, no model. Whole-utterance matches only, so "hello, turn on the fan" is a command.
+_SMALLTALK = tuple((kind, re.compile(p)) for kind, p in (
+    ("greet", r"(?:(?:hi|hello|hey|namaste|good (?:morning|afternoon|evening))(?: there| assistant)?)?"
+              r"(?: ?how (?:are|r) (?:you|u)(?: doing)?(?: today)?)?"),
+    ("thanks", r"(?:ok(?:ay)? )?(?:thanks|thank you|thankyou|thx|cheers)(?: so much| very much| a lot)?"),
+    ("joke", r"(?:(?:tell|say)(?: me)? (?:a |another )?(?:\w+ )?joke|make me laugh)(?: please)?"),
+    ("capability", r"(?:so )?what (?:all )?(?:can|do) you (?:control|do)(?: for me| here)?"),
+))
+
+
+def smalltalk_kind(text: str) -> str | None:
+    """"greet" | "thanks" | "joke" | "capability" when the whole message is exactly that, else None."""
+    s = " ".join(strip_polite(normalise(text)).split())
+    if not s or len(s) > 60:
+        return None
+    return next((kind for kind, rx in _SMALLTALK if rx.fullmatch(s)), None)

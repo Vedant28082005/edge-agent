@@ -28,6 +28,7 @@ from .reqctx import ReqCtx, TurnCancelled
 from .schema import (ambient_default_call, ambient_domain_devices, ambient_request_signal, ensure_power_dependency,
                      is_question_intent, is_short_confirmation, plan_domain_direction, repair_plan_calls,
                      strip_writes_for_question)
+from .sched.targets import mentions_device, named_devices, unnamed_writes
 from .sched.scheduler import Routed, Scheduler
 from .sched.trace import TurnTrace
 from .store import Store
@@ -391,7 +392,7 @@ class ChatService:
     async def turn(self, ctx: ReqCtx, t0: float) -> None:
         g = guard_text(ctx.text or "")                        # (S15 v23) on the RAW text: cut at chat-template markers, refuse tool-call talk
         if g.refuse:
-            await ctx.emit("final", {"text": REFUSAL, "route": "fast", "latency_ms": int((time.monotonic() - t0) * 1000)})
+            await ctx.emit("final", {"text": g.reply or REFUSAL, "route": "fast", "latency_ms": int((time.monotonic() - t0) * 1000)})
             return
         ctx.guard_note = CUT_NOTE if g.cut else ""
         text = clean_user_text(g.text, 400)
@@ -426,7 +427,7 @@ class ChatService:
             return "locked" if val == "locked" else "unlocked"
         return f"set {safe_label(cap, 'value', 16)} to {val}" if isinstance(val, (int, float, str)) and not isinstance(val, bool) else "changed"
 
-    def _note_context(self, ctx: ReqCtx, outs: list[CallOutcome], final: str, view) -> None:
+    def _note_context(self, ctx: ReqCtx, outs: list[CallOutcome], final: str, view, text: str = "") -> None:
         """What "it" / "that one" / "yes" will mean on the next turn: the devices this turn touched or read, what was done, and a
         question the answer asked. Kept per (user, session) in memory only, never in the prompt prefix."""
         key = (ctx.user_id, ctx.session_id)
@@ -437,6 +438,16 @@ class ChatService:
             st["eps"] = list(dict.fromkeys(o.args["endpoint_id"] for o in done))[-3:]
             writes = [o for o in done if o.tool == "set_state"]
             st["action"] = self._action_phrase(writes[-1]) if writes else "read its state"
+        # what "it" means next: what was just written (tried counts, even if it failed), else the one device named or read
+        tried = list(dict.fromkeys(o.args["endpoint_id"] for o in outs if o.tool == "set_state" and isinstance(o.args, dict)
+                                   and isinstance(o.args.get("endpoint_id"), str)))
+        named = sorted(named_devices(text, view.registry))
+        if tried:
+            st["acted"] = tried
+        elif named:
+            st["acted"] = named
+        elif done and len(st["eps"]) == 1:
+            st["acted"] = list(st["eps"])
         st["question"] = clean_user_text(final, 120) if final.strip().endswith("?") else ""
         st["ts"] = time.monotonic()
         self._convo[key] = st
@@ -460,21 +471,29 @@ class ChatService:
             parts.append("asked: " + st["question"])
         return ("Context: " + "; ".join(parts) + ".") if parts else ""
 
-    _IT_RE = re.compile(r"\b(?:it|that|this)\b", re.IGNORECASE)
+    _IT_RE = re.compile(r"\b(?:it|that|this)\b(?!['’])", re.IGNORECASE)          # not the "it" of "it's hot in here"
 
-    def _resolve_it(self, ctx: ReqCtx, text: str, reg: DeviceRegistry) -> str:
-        """(S15 v23) "make it brighter" / "turn it off" right after a command: for ROUTING, "it" becomes the name of the one device the
-        last turn acted on or read (kept per user and session for `CONTEXT_TTL_S`). With no such context, or when the last turn
-        touched several devices, the text is unchanged and the normal path asks which one. The model still gets the original text."""
-        if self.sched is None or not self.sched.cfg.deterministic_fixes or not self._IT_RE.search(text):
-            return text
+    def _last_acted(self, ctx: ReqCtx, reg: DeviceRegistry) -> list[str]:
+        """The device(s) this session last acted on (or, with no action yet, read), within `CONTEXT_TTL_S`."""
         st = self._convo.get((ctx.user_id, ctx.session_id))
         if not st or time.monotonic() - st["ts"] > CONTEXT_TTL_S:
+            return []
+        return [e for e in (st.get("acted") or st["eps"]) if e in reg.devices]
+
+    def _resolve_it(self, ctx: ReqCtx, text: str, reg: DeviceRegistry) -> str:
+        """(S15 v23) "make it brighter" / "turn it off" right after a command: for ROUTING, "it" becomes the name of the one device this
+        session last acted on (kept per user and session for `CONTEXT_TTL_S`). With no such context, when that was several
+        devices, or when the sentence itself already names what "it" is ("turn on the lamp and set it to 50%"), the text is
+        unchanged. The model still gets the original text."""
+        m = self._IT_RE.search(text)
+        if self.sched is None or not self.sched.cfg.deterministic_fixes or not m or mentions_device(text[:m.start()], reg):
             return text
-        eps = [e for e in st["eps"] if e in reg.devices]
+        eps = self._last_acted(ctx, reg)
         if len(eps) != 1:
             return text
         ctx.it_resolved = True
+        if not mentions_device(text, reg):
+            ctx.it_ep = eps[0]                     # resolve against exactly that device, however its name overlaps others'
         return self._IT_RE.sub(reg.devices[eps[0]].name, text, count=1)
 
     async def _turn(self, ctx: ReqCtx, text: str, t0: float) -> None:
@@ -696,6 +715,16 @@ class ChatService:
                     if not plan.calls:
                         say = " ".join(p for p in (describe_outcomes(outs, reg), describe_reads(outs, reg)) if p) or say or no_plan_text(reg)
                         break
+                # (v25) no model plan writes to a device the user did not name: the whole plan is rejected, nothing in it runs
+                if fixes and unnamed_writes(plan.calls, text, reg, self._last_acted(ctx, reg)):
+                    log.warning("rejected a plan that writes to a device the user did not name")
+                    if trace is not None:
+                        trace.fallbacks.append("unnamed_target")
+                    model_say = ""
+                    done = " ".join(p for p in (describe_outcomes(outs, reg), describe_reads(outs, reg)) if p)
+                    say = (f"{done} I changed nothing else." if done else
+                           "I wasn't sure which device you meant, so I changed nothing. Tell me again with the device name.")
+                    break
                 if trace is not None:
                     trace.note_calls(plan.calls)
                 await ctx.emit("status", {"text": "working on it"})
@@ -749,7 +778,7 @@ class ChatService:
             words = final.split(" ")
             for i in range(0, len(words), 3):
                 await ctx.emit("token", {"text": " ".join(words[i:i + 3]) + (" " if i + 3 < len(words) else "")})
-        self._note_context(ctx, outs, final, view)
+        self._note_context(ctx, outs, final, view, text)
         self.store.add_message(user, sess, "user", text, guest, req_id=ctx.req_id)
         self.store.add_message(user, sess, "assistant", final, guest, req_id=ctx.req_id)
         if self.sched:

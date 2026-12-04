@@ -198,6 +198,14 @@ Each trace records `route_mode`, `text_source` (`model`|`agent`) and `say_verdic
   `deterministic_fixes` also adds `status` to the default hybrid `fast_intents` (an explicit `fast_intents` is respected), de-duplicates
   and labels same-named devices, re-asks (at most twice) when a reply to "Which one do you mean?" matches no option, and the turn after an
   unanswered clarification may not execute a model-planned write. With `chat_route`, "too hot" is answered by a fan as well as a thermostat.
+- Wrong-device rules (`deterministic_fixes`, `sched/targets.py`): a device's full spoken name beats a partial match (a name that is just a
+  type word, "Light", stays ambiguous); "it" is the device this session last acted on, unless the sentence already names one; and a
+  model plan that writes to a device the user neither named nor clearly referred to (type word, room, "everything", "it", comfort
+  complaint, scene name) is rejected whole (trace fallback `unnamed_target`). Greetings, thanks, a joke, "what can you control" and
+  requests to ignore or reveal the instructions are answered without the model.
+- Start-up and shutdown (always): the agent serves even when the hub or llama-server is not up yet, and retries the registry load and the
+  prefix warm-up with backoff (1 s to 30 s). `/v1/health` reports `hub: down` until the registry has been read. On SIGTERM open requests
+  (including `/v1/events`) get 3 s.
 - `sched.compact_json` (default off): the plan grammar allows no optional whitespace (`[["s","e1","power",true]]`, not `[[ "s", "e1", ... ]]`), 2-6
   fewer decoded tokens per plan [measured-proxy]. llama.cpp's own json_schema converter always allows whitespace, so this forces
   `constraint_backend: gbnf` (our GBNF in the `grammar` field; gate: `tests/test_llama_real.py`). Every trace now also carries `s15`

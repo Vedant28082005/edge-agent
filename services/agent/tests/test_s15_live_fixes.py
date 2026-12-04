@@ -242,7 +242,7 @@ async def test_the_model_never_writes_on_the_turn_after_an_unanswered_clarificat
         assert not sets(e) and "changed nothing" in one(ev, "final")["text"] and len(e.llm.requests) == 1
         # the next turn is ordinary again: the model may write
         e.llm.script.append((r"model please", {"calls": [{"tool": "set_state", "args": {"endpoint_id": "ep_c0000003", "capability": "power", "value": True}}]}))
-        await e.chat("model please")
+        await e.chat("model please, the fan")          # (v25) a model write needs a target the user named
         assert sets(e) == [("ep_c0000003", "power", True)]
     finally:
         await e.close()

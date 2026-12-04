@@ -6,7 +6,7 @@ correct, wrong_device, latency_ms, server_latency_ms, prompt_eval_tokens, cache_
 
 * `phrases.json` - the cases. Placeholders (`{fan}`, `{light_unique}`, `{room}` ...) are filled with the REAL device names read from
   `GET /devices`; a case the registry cannot support is skipped with the reason. Expected result per step: the writes that must be executed
-  (a device, or a group such as "everything in the room"), `no_action`, a required read, a reply regex, a forbidden reply regex, and whether a
+  (a device, or a group such as "everything in the room"), `no_action`, `fast` (answered without the model), a required read, a reply regex, a forbidden reply regex, and whether a
   confirmation request is expected/forbidden.
 * `correct` = every expectation met and nothing else written. `wrong_device` = an executed write on a device the phrase did not name (for a
   no-action phrase, any executed write). An extra `power: true` on the right device (the generic power-dependency rule) is allowed.

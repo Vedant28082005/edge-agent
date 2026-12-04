@@ -19,6 +19,9 @@ from .config import load_config
 from .util import install_log_redaction
 
 
+SHUTDOWN_GRACE_S = 3          # open requests get this long on SIGTERM; docker kills after 10 s
+
+
 async def amain(args) -> int:
     import uvicorn
 
@@ -61,7 +64,10 @@ async def amain(args) -> int:
     if auth is None:
         logging.getLogger("agent").warning("INSECURE: gateway authentication is OFF (mock mode only)")
     app = create_app(agent, auth)
-    server = uvicorn.Server(uvicorn.Config(app, host=cfg.host, port=cfg.port, log_level="info", access_log=False))
+    # The gateway holds GET /v1/events open for ever, and uvicorn waits for open connections unless told how long:
+    # without this, SIGTERM never finished and `docker stop` ended in SIGKILL.
+    server = uvicorn.Server(uvicorn.Config(app, host=cfg.host, port=cfg.port, log_level="info", access_log=False,
+                                           timeout_graceful_shutdown=SHUTDOWN_GRACE_S))
     logging.getLogger("agent").info("agent listening on http://%s:%d (%s)", cfg.host, cfg.port, "MOCK" if args.mock else "real")
     try:
         await server.serve()
