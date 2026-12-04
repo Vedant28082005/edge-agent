@@ -1,0 +1,3 @@
+# Stable name /dev/edge-panel for the panel's Uno. install-udev.sh fills in the USB ids from `udevadm info` on the brain.
+# Two adapters with the same ids (common with CH340 clones, which have no serial number) would be ambiguous.
+SUBSYSTEM=="tty", ENV{ID_VENDOR_ID}=="__VENDOR__", ENV{ID_MODEL_ID}=="__PRODUCT__", SYMLINK+="edge-panel", GROUP="dialout", MODE="0660", ENV{ID_MM_DEVICE_IGNORE}="1"
