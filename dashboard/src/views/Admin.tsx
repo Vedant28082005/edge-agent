@@ -79,12 +79,19 @@ function ApproveForm({ node, rooms, onDone }: { node: Node; rooms: string[]; onD
       onDone();
     } catch (e) { setErr(explainApprove(e)); }
   };
+  // The type alone does not identify a device (a temperature sensor and a presence sensor are both "Sensor"), so the
+  // legend also says what the endpoint reports or controls.
+  const legend = (i: number) => {
+    const type = eps[i]?.type ? capitalize(eps[i].type) : "Endpoint";
+    const what = (eps[i]?.capabilities ?? []).map((c) => c.id).join(", ");
+    return `${type}${eps.length > 1 ? ` ${i + 1}` : ""}${what ? ` (${what})` : ""}`;
+  };
   return (
     <form onSubmit={submit} className="stack">
       <datalist id={datalistId}>{rooms.map((r) => <option key={r} value={r} />)}</datalist>
       {rows.map((r, i) => (
         <fieldset key={r.local_id || i}>
-          <legend>{eps[i]?.type ? capitalize(eps[i].type) : "Endpoint"}{eps.length > 1 ? ` ${i + 1}` : ""}</legend>
+          <legend>{legend(i)}</legend>
           <label>Name <input required maxLength={48} value={r.name} onChange={(e) => set(i, "name", e.target.value)} /></label>
           <label>Room <input required maxLength={48} list={datalistId} value={r.room} onChange={(e) => set(i, "room", e.target.value)} /></label>
         </fieldset>

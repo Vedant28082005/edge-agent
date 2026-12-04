@@ -93,6 +93,24 @@ describe("admin", () => {
     ] }));
   });
 
+  // Two pending sensors used to look the same in the form, so a name could go to the wrong node.
+  it("says what each pending endpoint reports, so two sensor nodes can be told apart", async () => {
+    const sensor = (node_id: string, local_id: string, ids: string[]): Node => ({
+      ...pending, node_id,
+      pending_endpoints: [{ local_id, type: "sensor", capabilities: ids.map((id) => ({ id, kind: "sensor" as const, type: "bool" as const })) }],
+    });
+    server.use(
+      route("get", "/admin/nodes", () => ({ json: [sensor("esp32-000000000001", "t1", ["temperature", "humidity"]), sensor("esp32-000000000002", "presence", ["motion"])] })),
+      route("get", "/admin/users", () => ({ json: users })),
+      ...baseRoutes("admin"),
+    );
+    const { user } = await openApp("admin");
+    await user.click(screen.getByRole("button", { name: "Admin" }));
+    for (const b of await screen.findAllByRole("button", { name: "Approve…" })) await user.click(b);
+    expect(screen.getByRole("group", { name: "Sensor (temperature, humidity)" })).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "Sensor (motion)" })).toBeInTheDocument();
+  });
+
   it("approve stays disabled until every name and room is filled, and shows the server's error", async () => {
     server.use(
             route("get", "/admin/nodes", () => ({ json: [pending] })),
