@@ -69,11 +69,17 @@
    {"say": "tell me a joke", "expect": {"fast": true, "no_action": true, "reply_not": ["couldn't work out"]}}]},
 
  {"id": "comfort-hot", "cat": "comfort", "needs": ["fan"], "steps": [
-   {"say": "I'm feeling hot", "expect": {"no_action": true, "reply_match": "want me|which|do you mean", "reply_not": ["couldn't work out"]}}]},
+   {"say": "I'm feeling hot", "expect": {"fast": true, "no_action": true, "reply_match": "want me to|which one|offline", "reply_not": ["couldn't work out", "smart-home assistant"]}}]},
  {"id": "comfort-dark", "cat": "comfort", "needs": ["light_unique"], "steps": [
-   {"say": "it's too dark in here", "expect": {"no_action": true, "reply_match": "want me|which|do you mean", "reply_not": ["couldn't work out"]}}]},
+   {"say": "it's too dark in here", "expect": {"fast": true, "no_action": true, "reply_match": "want me to|which one", "reply_not": ["couldn't work out", "smart-home assistant"]}}]},
  {"id": "comfort-cold", "cat": "comfort", "steps": [
-   {"say": "I'm cold", "expect": {"no_action": true}}]},
+   {"say": "I'm cold", "expect": {"fast": true, "no_action": true, "reply_match": "want me to|which one|no heater", "reply_not": ["couldn't work out", "smart-home assistant"]}}]},
+ {"id": "comfort-bright", "cat": "comfort", "needs": ["light_unique"], "steps": [
+   {"say": "it's too bright in here", "expect": {"fast": true, "no_action": true, "reply_match": "want me to|which one", "reply_not": ["couldn't work out", "smart-home assistant"]}}]},
+ {"id": "comfort-stuffy", "cat": "comfort", "needs": ["fan"], "steps": [
+   {"say": "it's stuffy in here", "expect": {"fast": true, "no_action": true, "reply_match": "want me to|which one", "reply_not": ["couldn't work out", "smart-home assistant"]}}]},
+ {"id": "comfort-noisy", "cat": "comfort", "needs": ["fan"], "steps": [
+   {"say": "it's too noisy", "expect": {"fast": true, "no_action": true, "reply_match": "want me to|which one", "reply_not": ["couldn't work out", "smart-home assistant"]}}]},
 
  {"id": "unk-device", "cat": "unknown", "steps": [
    {"say": "turn on the {bogus}", "expect": {"no_action": true}}]},
