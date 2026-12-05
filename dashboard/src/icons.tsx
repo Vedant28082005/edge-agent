@@ -28,3 +28,15 @@ export const IconCheck = () => <Svg size={16}><path d="m5 12 5 5 9-10" /></Svg>;
 export const IconChevron = () => <Svg size={16}><path d="m9 6 6 6-6 6" /></Svg>;
 export const IconMore = () => <Svg><circle cx="5" cy="12" r="1" fill="currentColor" /><circle cx="12" cy="12" r="1" fill="currentColor" /><circle cx="19" cy="12" r="1" fill="currentColor" /></Svg>;
 export const IconDown = () => <Svg size={16}><path d="M12 5v14M5 12l7 7 7-7" /></Svg>;
+
+// One icon per device type.
+export const IconLight = () => <Svg><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2V16h5v-.1c0-.8.4-1.5 1-2A6 6 0 0 0 12 3Z" /></Svg>;
+export const IconFan = () => <Svg><circle cx="12" cy="12" r="2" /><path d="M12 10c-1-4 0-7 3-7 2 0 3 2 2 4s-3 3-5 3ZM14 12c4-1 7 0 7 3 0 2-2 3-4 2s-3-3-3-5ZM12 14c1 4 0 7-3 7-2 0-3-2-2-4s3-3 5-3ZM10 12c-4 1-7 0-7-3 0-2 2-3 4-2s3 3 3 5Z" /></Svg>;
+export const IconOutlet = () => <Svg><rect x="4" y="4" width="16" height="16" rx="4" /><path d="M9 10v3M15 10v3M12 17v.5" /></Svg>;
+export const IconCover = () => <Svg><path d="M3 4h18M5 4v14h14V4M5 8h14M5 12h14M12 18v3" /></Svg>;
+export const IconThermostat = () => <Svg><path d="M14 14.8V5a2 2 0 0 0-4 0v9.800a4 4 0 1 0 4 0ZM12 9v7" /></Svg>;
+export const IconSensor = () => <Svg><circle cx="12" cy="12" r="2.5" /><path d="M7.8 16.2a6 6 0 0 1 0-8.4M16.2 7.8a6 6 0 0 1 0 8.4M5 19a10 10 0 0 1 0-14M19 5a10 10 0 0 1 0 14" /></Svg>;
+export const IconLock = () => <Svg><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V8a4 4 0 0 1 8 0v3" /></Svg>;
+export const IconUnlock = () => <Svg><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V8a4 4 0 0 1 7.5-2" /></Svg>;
+export const IconWarn = () => <Svg size={16}><path d="M12 4 2.5 20h19L12 4ZM12 10v4M12 17v.5" /></Svg>;
+export const IconScene = () => <Svg size={16}><path d="M8 5v14l11-7L8 5Z" /></Svg>;

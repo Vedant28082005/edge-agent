@@ -35,6 +35,7 @@ deploy/e2e-work/
 
 # S15 evaluation output (chat text, trace dumps)
 eval-results/
+dashboard/screenshots/
 traces*.json
 
 # brain backups pulled to the PC (tools/backup/pull-backups.ps1): broker key and hashed credentials

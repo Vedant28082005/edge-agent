@@ -1,3 +1,4 @@
+import { roomLabel } from "../format";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { session } from "../api/client";
 import { streamChat } from "../api/sse";
@@ -121,7 +122,7 @@ export function suggestions(eps: Endpoint[] | null, guest: boolean): string[] {
   const climate = list.find((e) => e.capabilities?.some((c) => c.id === "temperature"));
   if (light && !guest) out.push(`Turn on ${light.name}`);
   if (lock) out.push(`Is ${lock.name} locked?`);
-  if (climate) out.push(`What's the temperature in ${climate.room}?`);
+  if (climate) out.push(`What's the temperature in the ${roomLabel(climate.room).toLowerCase()}?`);
   if (light && guest) out.push(`Is ${light.name} on?`);
   out.push("What's on right now?");
   if (out.length < 3) out.push("What can you do?");

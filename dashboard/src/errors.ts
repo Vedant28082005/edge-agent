@@ -12,7 +12,7 @@ const MESSAGES: Record<string, string> = {
   hash_mismatch: "The approval did not match the action, so it was burned. Nothing was executed. Ask again.",
   unknown: "The approval was not recognised. Nothing was executed. Ask again.",
   confirmation_required: "This device needs your confirmation first.",
-  endpoint_offline: "The device is offline.",
+  endpoint_offline: "The device is not responding.",
   rate_limited: "Too many requests. Wait a moment and try again.",
   too_many_uploads: "Too many uploads held. Wait a moment and try again.",
   upstream_error: "A backend service returned an error.",

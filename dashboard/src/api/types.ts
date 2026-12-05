@@ -32,3 +32,4 @@ export type SystemHealth = S["SystemHealth"];
 export type SystemHealthAdmin = S["SystemHealthAdmin"];
 export type NotificationPage = S["NotificationPage"];
 export type Weekday = S["Weekday"];
+export type SceneRunResult = S["SceneRunResult"];
