@@ -68,6 +68,17 @@ async def test_health_open_and_conforms(env, contract):
 
 
 @pytest.mark.anyio
+async def test_disk_use_is_reported_only_on_request(env, contract):
+    plain = (await env.client.get("/health")).json()
+    assert "disk_used_pct" not in plain                  # the agent rejects any field it does not know
+    asked = (await env.client.get("/health?disk=1")).json()
+    assert asked["disk_used_pct"] == 42 and not list(contract.validator("Health").iter_errors(asked))
+    assert {k: v for k, v in asked.items() if k != "disk_used_pct"} == plain
+    env.sys.disk = None                                   # unknown is left out, never guessed
+    assert (await env.client.get("/health?disk=1")).json() == plain
+
+
+@pytest.mark.anyio
 async def test_health_not_ok_when_model_missing_or_memory_low(env):
     env.backends.stt.is_loaded = False
     h = (await env.client.get("/health")).json()

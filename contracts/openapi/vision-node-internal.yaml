@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Edge Agent vision-node Internal API
-  version: 2.1.0
+  version: 2.2.0
   description: |
     SERVICE-TO-SERVICE ONLY. How the agent reaches vision-node (`pi-vision`: Qwen3-VL-2B behind llama-server and whisper.cpp,
     behind one priority queue). Changing this file requires bumping info.version. The Python client lives in the agent behind the
@@ -81,6 +81,11 @@ info:
     `auth.stt_verifier_file`; absent = no such caller). Scope `gateway` allows exactly `POST /v1/stt`; every other operation
     answers 401. All verifiers must differ (the node refuses to start otherwise).
 
+    **Version 2.2.0 (additive): disk use, on request.** `GET /health?disk=1` adds `disk_used_pct` (the node's root filesystem,
+    as `df` reports it). Without the parameter the response is exactly the 2.1.0 one: callers that validate the body as a
+    closed object (the agent) are unaffected. Only the gateway asks, for its admin system page and disk warning. A node
+    older than 2.2.0 ignores the parameter, and the gateway shows the figure as unknown.
+
     **Version 2.0.0 (breaking): object detection was removed from the project.** The detection operation, its request and
     result shapes and its router source are gone; the node answers it like any unknown path. Everything else is unchanged,
     and its only caller, the agent, no longer calls it. Multimodality is the VLM and speech to text.
@@ -103,6 +108,12 @@ paths:
       operationId: visionHealth
       x-scopes: [open]
       security: []
+      parameters:
+        - name: disk
+          in: query
+          required: false
+          schema: {type: string, enum: ['1']}
+          description: "2.2.0: also report `disk_used_pct`"
       description: |
         Liveness and readiness. Open, no secret, no prompts or content. Also feeds the router's `update_health` (node
         name `pi-vision`, `up` = `ok`, `mem_available_mb`); the same figures are published on MQTT as `node_health`
@@ -558,6 +569,7 @@ components:
         queue_depth: {type: integer, minimum: 0, maximum: 4}
         busy: {type: boolean}
         temp_c: {type: [number, 'null']}
+        disk_used_pct: {type: integer, minimum: 0, maximum: 100, description: "2.2.0: only when asked with `?disk=1`"}
         models:
           type: array
           maxItems: 8

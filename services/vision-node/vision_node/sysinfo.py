@@ -1,6 +1,8 @@
-"""MemAvailable and SoC temperature. Real: /proc and /sys. Mock: fixed, settable by tests."""
+"""MemAvailable, SoC temperature and disk use. Real: /proc, /sys and statvfs. Mock: fixed, settable by tests."""
 from __future__ import annotations
 
+import math
+import shutil
 from pathlib import Path
 
 
@@ -20,9 +22,18 @@ class ProcSysInfo:
         except (OSError, ValueError):
             return None
 
+    def disk_used_pct(self) -> int | None:
+        """The root filesystem as `df` reports it: used / (used + available to users), rounded up."""
+        try:
+            u = shutil.disk_usage("/")
+        except OSError:
+            return None
+        return min(100, math.ceil(100 * u.used / max(1, u.used + u.free)))
+
 
 class MockSysInfo:
-    def __init__(self, mem_mb: float = 812.0, temp: float | None = None):
+    def __init__(self, mem_mb: float = 812.0, temp: float | None = None, disk_pct: int | None = 42):
+        self.disk = disk_pct
         self.mem = mem_mb
         self.temp = temp
 
@@ -31,3 +42,6 @@ class MockSysInfo:
 
     def temp_c(self) -> float | None:
         return self.temp
+
+    def disk_used_pct(self) -> int | None:
+        return self.disk
