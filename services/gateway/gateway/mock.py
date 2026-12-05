@@ -440,7 +440,8 @@ class FakeVision:
 
         @app.get("/health")
         async def health():
-            return {"mem_available_mb": 1500, "queue_depth": 0, "busy": False, "temp_c": 51.5, "models": ["whisper"]}
+            return {"mem_available_mb": 1500, "queue_depth": 0, "busy": False, "temp_c": 51.5, "disk_used_pct": 42,
+                    "models": [{"name": "qwen3-vl-2b-q4", "loaded": True}, {"name": "whisper-base.en", "loaded": True}]}
 
         @app.post("/v1/stt")
         async def stt(request: Request):

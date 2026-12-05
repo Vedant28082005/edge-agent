@@ -34,7 +34,7 @@ def effective_security(op: dict) -> list:
 
 
 def test_spec_version_known():
-    assert SPEC["info"]["version"] == "3.0.1", "gateway.yaml changed: re-check the implementation, then update this pin"
+    assert SPEC["info"]["version"] == "3.1.0", "gateway.yaml changed: re-check the implementation, then update this pin"
 
 
 def test_every_public_route_exists_and_no_extra(gw):

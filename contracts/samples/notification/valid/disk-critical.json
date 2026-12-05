@@ -1,0 +1,9 @@
+{
+  "notification_id": "nt_0123456789cd",
+  "ts": 1767225600,
+  "level": "critical",
+  "source": "system",
+  "rule_id": null,
+  "endpoint_id": null,
+  "text": "Disk almost full. The vision computer: 93% used."
+}

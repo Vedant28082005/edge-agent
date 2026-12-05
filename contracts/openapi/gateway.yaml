@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Edge Agent Gateway API
-  version: 3.0.1
+  version: 3.1.0
   description: |
     User-facing API served by the gateway (pi-brain :8000, HTTPS via `tailscale serve`).
     Auth: JWT access + refresh. Roles: admin, member, guest.
@@ -533,6 +533,9 @@ paths:
     get:
       tags: [system]
       operationId: systemHealth
+      description: |
+        `nodes` (the four services) is what every role gets. 3.1.0: role `admin` also gets `admin`; it is absent for members
+        and guests. A value the gateway cannot establish is null, never a guess.
       responses:
         '200': {description: Node and service health, content: {application/json: {schema: {$ref: '#/components/schemas/SystemHealth'}}}}
   /ws:
@@ -1592,7 +1595,7 @@ components:
         next_cursor: {type: [string, 'null'], maxLength: 256}
     NotificationLevel:
       type: string
-      enum: [info, warning, action_blocked, rule_proposed, rule_broken, rule_limit, kill_switch]
+      enum: [info, warning, action_blocked, rule_proposed, rule_broken, rule_limit, kill_switch, critical]
       description: "Closed. Clients treat an unknown value as `info`, so a later level is not breaking."
     Notification:
       allOf:
@@ -1780,6 +1783,7 @@ components:
     SystemHealth:
       type: object
       properties:
+        admin: {$ref: '#/components/schemas/SystemHealthAdmin'}
         nodes:
           type: array
           items:
@@ -1790,3 +1794,70 @@ components:
               mem_available_mb: {type: integer}
               temp_c: {type: number}
               queue_depth: {type: integer}
+    SystemHealthAdmin:
+      type: object
+      description: "3.1.0, role admin only."
+      additionalProperties: false
+      required: [llm, db, vision, speech, nodes, disk, backup, automations]
+      properties:
+        llm:
+          type: object
+          additionalProperties: false
+          required: [ok, latency_ms]
+          description: "From the agent's `GET /v1/health`"
+          properties:
+            ok: {type: [boolean, 'null']}
+            latency_ms: {type: [number, 'null'], minimum: 0}
+        db:
+          type: object
+          additionalProperties: false
+          required: [bytes, wal_bytes]
+          description: "The agent's database, from its `GET /v1/health`; null while the agent does not report it"
+          properties:
+            bytes: {type: [integer, 'null'], minimum: 0}
+            wal_bytes: {type: [integer, 'null'], minimum: 0}
+        vision:
+          type: object
+          additionalProperties: false
+          required: [ok]
+          properties:
+            ok: {type: [boolean, 'null'], description: "false: unreachable or not loaded; null: not set up"}
+        speech:
+          type: object
+          additionalProperties: false
+          required: [ok]
+          properties:
+            ok: {type: [boolean, 'null'], description: "false: unreachable or not loaded; null: not set up"}
+        nodes:
+          type: object
+          additionalProperties: false
+          required: [total, online, stale]
+          description: "Approved nodes; null counts when device-hub does not answer"
+          properties:
+            total: {type: [integer, 'null'], minimum: 0}
+            online: {type: [integer, 'null'], minimum: 0}
+            stale:
+              type: array
+              maxItems: 64
+              items: {type: string, maxLength: 100}
+              description: "Offline approved nodes, named by their admin-set endpoint names (node id when there is none)"
+        disk:
+          type: object
+          additionalProperties: false
+          required: [brain_pct, vlmpi_pct]
+          properties:
+            brain_pct: {type: [integer, 'null'], minimum: 0, maximum: 100, description: "null: no measurement in the last 2 hours"}
+            vlmpi_pct: {type: [integer, 'null'], minimum: 0, maximum: 100}
+        backup:
+          type: object
+          additionalProperties: false
+          required: [last_ok_ts, age_hours]
+          properties:
+            last_ok_ts: {type: [integer, 'null'], minimum: 1000000000}
+            age_hours: {type: [number, 'null'], minimum: 0}
+        automations:
+          type: object
+          additionalProperties: false
+          required: [enabled]
+          properties:
+            enabled: {type: boolean, description: "The kill switch (`/admin/automations/kill-switch`)"}

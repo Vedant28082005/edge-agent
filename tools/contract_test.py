@@ -80,6 +80,7 @@ OPENAPI_SUITES = {
     "automation-run-page": "AutomationRunPage",
     "automation-kill-switch": "AutomationKillSwitch",
     "notification": "Notification",
+    "system-health": "SystemHealth",
 }
 spec_for_refs = dict(spec)
 # ConsumeResponse = granted or denied
