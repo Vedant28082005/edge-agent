@@ -2,7 +2,9 @@
 .SYNOPSIS
   Switches one device to the opposite of its current power, then prints what GET /devices says about it every 500 ms.
 .DESCRIPTION
-  Diagnostic for the touch panel. It really switches the device. PowerShell 5.1 and curl.exe only. The password is typed
+  Diagnostic for the touch panel. It really switches the device. With -Toggles N it only switches it N times, one
+  every 2 s: the bridge then logs the event-to-redraw latency (deploy/runbooks/panel-v2.md). An even N leaves the
+  device as it was. PowerShell 5.1 and curl.exe only. The password is typed
   at a hidden prompt; password and token go to curl.exe on its standard input, never into arguments or files.
   Nothing secret is printed.
 .EXAMPLE
@@ -13,6 +15,7 @@ param(
     [string]$User = 'panel',
     [string]$Device = 'Fan',
     [ValidateRange(1, 120)][int]$Seconds = 15,
+    [ValidateRange(0, 100)][int]$Toggles = 0,
     [securestring]$Password
 )
 $ErrorActionPreference = 'Stop'
@@ -79,6 +82,17 @@ try {
     Write-Host "before     $(Format-State $before)"
     if ($null -eq $before.Item.state.power) { throw "'$Device' reports no power value: nothing to switch to" }
     $want = -not [bool]$before.Item.state.power
+
+    if ($Toggles -gt 0) {
+        for ($i = 1; $i -le $Toggles; $i++) {
+            $set = Invoke-Api 'POST' "/devices/$($before.Item.endpoint_id)/set" @{ capability = 'power'; value = $want }
+            Write-Host "$i/$Toggles power=$want -> HTTP $($set.Status) ok=$($set.Data.ok)"
+            if ($set.Status -ne 200) { throw 'a set failed; stopping' }
+            $want = -not $want
+            Start-Sleep -Seconds 2
+        }
+        return
+    }
 
     $watch = [Diagnostics.Stopwatch]::StartNew()
     $set = Invoke-Api 'POST' "/devices/$($before.Item.endpoint_id)/set" @{ capability = 'power'; value = $want }
