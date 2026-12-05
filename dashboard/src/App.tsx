@@ -7,12 +7,13 @@ import { Activity } from "./views/Activity";
 import { Admin } from "./views/Admin";
 import { Automations } from "./views/Automations";
 import { Login, Setup } from "./views/Auth";
-import { IconActivity, IconAdmin, IconAuto, IconAutomations, IconChat, IconDevices, IconLogout, IconMoon, IconSun } from "./icons";
+import { IconActivity, IconAdmin, IconAuto, IconAutomations, IconChat, IconDevices, IconLogout, IconMoon, IconSun, IconSystem } from "./icons";
 import { ToastProvider } from "./toast";
 import { Chat } from "./views/Chat";
+import { System, SystemBanner, SystemProvider } from "./views/System";
 import { Devices } from "./views/Devices";
 
-type Tab = "devices" | "chat" | "automations" | "activity" | "admin";
+type Tab = "devices" | "chat" | "automations" | "activity" | "admin" | "system";
 
 function useTheme() {
   const [theme, setTheme] = useState<"light" | "dark" | "auto">(() => {
@@ -32,8 +33,9 @@ const NAV: Record<Tab, { label: string; icon: () => React.JSX.Element }> = {
   automations: { label: "Automations", icon: IconAutomations },
   activity: { label: "Activity", icon: IconActivity },
   admin: { label: "Admin", icon: IconAdmin },
+  system: { label: "System", icon: IconSystem },
 };
-const TITLES: Record<Tab, string> = { devices: "Devices", chat: "Chat", automations: "Automations", activity: "Activity", admin: "Admin" };
+const TITLES: Record<Tab, string> = { devices: "Devices", chat: "Chat", automations: "Automations", activity: "Activity", admin: "Admin", system: "System" };
 
 function Shell() {
   const [tab, setTab] = useState<Tab>("devices");
@@ -43,11 +45,12 @@ function Shell() {
   useEffect(() => { document.title = `${TITLES[tab]} · Edge Home`; }, [tab]);
   const ThemeIcon = theme === "dark" ? IconMoon : theme === "light" ? IconSun : IconAuto;
   return (
+    <SystemProvider enabled={isAdmin}>
     <div className="shell">
       <aside className="side">
         <strong className="brand">Home</strong>
         <nav aria-label="Main">
-          {(["devices", "chat", ...(canAutomate ? ["automations"] : []), "activity", ...(isAdmin ? ["admin"] : [])] as Tab[]).map((t) => {
+          {(["devices", "chat", ...(canAutomate ? ["automations"] : []), "activity", ...(isAdmin ? ["admin", "system"] : [])] as Tab[]).map((t) => {
             const Icon = NAV[t].icon;
             return (
               <button key={t} aria-current={tab === t} onClick={() => setTab(t)}><Icon /><span>{NAV[t].label}</span></button>
@@ -62,13 +65,16 @@ function Shell() {
       </aside>
       <PendingConfirmations />
       <main className={`content${tab === "chat" ? " is-chat" : ""}`}>
+        {isAdmin && <SystemBanner />}
         {tab === "devices" && <Devices />}
         {tab === "chat" && <Chat />}
         {tab === "automations" && canAutomate && <Automations />}
         {tab === "activity" && <Activity />}
         {tab === "admin" && isAdmin && <Admin />}
+        {tab === "system" && isAdmin && <System />}
       </main>
     </div>
+    </SystemProvider>
   );
 }
 

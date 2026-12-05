@@ -6,10 +6,10 @@ import { useLive } from "./live";
 // Closed vocabulary from the contract; an unknown level displays as info. Every level has a word, so colour is never the only signal.
 const LEVEL_LABEL: Record<NotificationLevel, string> = {
   info: "Info", warning: "Warning", action_blocked: "Blocked", rule_proposed: "Needs approval",
-  rule_broken: "Rule broken", rule_limit: "Limit reached", kill_switch: "Automations paused",
+  rule_broken: "Rule broken", rule_limit: "Limit reached", kill_switch: "Automations paused", critical: "Critical",
 };
 const LEVEL_TONE: Record<NotificationLevel, string> = {
-  info: "info", warning: "warn", action_blocked: "warn", rule_proposed: "info", rule_broken: "warn", rule_limit: "warn", kill_switch: "warn",
+  info: "info", warning: "warn", action_blocked: "warn", rule_proposed: "info", rule_broken: "warn", rule_limit: "warn", kill_switch: "warn", critical: "risk",
 };
 const known = (l: string): NotificationLevel => (l in LEVEL_LABEL ? (l as NotificationLevel) : "info");
 
