@@ -177,7 +177,7 @@ git archive --format=zip -o "$env:TEMP\panel-v13.zip" 5c40882567520b0caebde47fe2
 ```
 
 ```powershell
-Expand-Archive -Force "$env:TEMP\panel-v13.zip" "$env:TEMP\panel-v13"; explorer "$env:TEMP\panel-v13	ools\panelirmware	ft_panel"
+Expand-Archive -Force "$env:TEMP\panel-v13.zip" "$env:TEMP\panel-v13"; explorer "$env:TEMP\panel-v13\tools\panel\firmware\tft_panel"
 ```
 
 Move the Uno to the PC and upload that `.ino` as in step 3. It also needs the **Adafruit TouchScreen** library.
