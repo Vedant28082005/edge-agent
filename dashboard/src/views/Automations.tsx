@@ -7,7 +7,7 @@ import type {
 } from "../api/types";
 import { explain } from "../errors";
 import { useLive } from "../live";
-import { capLabel, roomLabel, STATUS_WORDS, when } from "../format";
+import { capLabel, roomLabel, ruleValue, STATUS_WORDS, when } from "../format";
 
 type Scalar = boolean | number | string;
 const DAYS: Weekday[] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
@@ -24,32 +24,34 @@ function explainRule(e: unknown): string {
 }
 
 const dur = (s: number) => (s % 3600 === 0 ? `${s / 3600} h` : s % 60 === 0 ? `${s / 60} min` : `${s} s`);
-const val = (v: Scalar) => (typeof v === "boolean" ? (v ? "on" : "off") : String(v));
 
 type Names = (endpointId: string) => string;
+type Val = (endpointId: string, capId: string, v: Scalar, compared?: boolean) => string;
+const makeValues = (eps: Endpoint[] | null): Val => (id, capId, v, compared) =>
+  ruleValue(eps?.find((x) => x.endpoint_id === id)?.capabilities.find((c) => c.id === capId) ?? { id: capId }, v, compared);
 // Endpoints are shown by name only. One the caller can no longer see is described in words, never by its id.
 const makeNames = (eps: Endpoint[] | null): Names => (id) => eps?.find((x) => x.endpoint_id === id)?.name ?? "a device you can't see";
 
-function describeTrigger(t: AutomationTrigger, n: Names): string {
+function describeTrigger(t: AutomationTrigger, n: Names, val: Val): string {
   switch (t.type) {
     case "device_state_change":
-      return `${n(t.endpoint_id)} ${capLabel(t.capability).toLowerCase()} changes${t.from !== undefined ? ` from ${val(t.from)}` : ""}${t.to !== undefined ? ` to ${val(t.to)}` : ""}`;
+      return `${n(t.endpoint_id)} ${capLabel(t.capability).toLowerCase()} changes${t.from !== undefined ? ` from ${val(t.endpoint_id, t.capability, t.from)}` : ""}${t.to !== undefined ? ` to ${val(t.endpoint_id, t.capability, t.to)}` : ""}`;
     case "device_offline": return `${n(t.endpoint_id)} stops responding for ${dur(t.for_s ?? 60)}`;
-    case "duration_in_state": return `${n(t.endpoint_id)} ${capLabel(t.capability).toLowerCase()} stays ${val(t.value)} for ${dur(t.for_s)}`;
+    case "duration_in_state": return `${n(t.endpoint_id)} ${capLabel(t.capability).toLowerCase()} stays ${val(t.endpoint_id, t.capability, t.value)} for ${dur(t.for_s)}`;
     case "time_of_day": return `At ${t.at}${t.days ? ` on ${t.days.join(", ")}` : " every day"}`;
     case "schedule":
       return `Every ${dur(t.every_s)}${t.between ? ` between ${t.between.from} and ${t.between.to}` : ""}${t.days ? ` on ${t.days.join(", ")}` : ""}`;
   }
 }
-function describeClause(c: AutomationClause, n: Names): string {
+function describeClause(c: AutomationClause, n: Names, val: Val): string {
   return c.type === "device_state"
-    ? `${n(c.endpoint_id)} ${capLabel(c.capability).toLowerCase()} ${OPS[c.op]} ${val(c.value)}`
+    ? `${n(c.endpoint_id)} ${capLabel(c.capability).toLowerCase()} ${OPS[c.op]} ${val(c.endpoint_id, c.capability, c.value, c.op !== "eq" && c.op !== "ne")}`
     : `the time is between ${c.after} and ${c.before}${c.days ? ` on ${c.days.join(", ")}` : ""}`;
 }
-function describeAction(a: AutomationAction, n: Names): string {
+function describeAction(a: AutomationAction, n: Names, val: Val): string {
   return a.type === "notify"
     ? `Send a ${a.level ?? "info"} notification: "${a.text}"`
-    : `Set ${n(a.endpoint_id)} ${capLabel(a.capability).toLowerCase()} to ${val(a.value)}`;
+    : `Set ${n(a.endpoint_id)} ${capLabel(a.capability).toLowerCase()} to ${val(a.endpoint_id, a.capability, a.value)}`;
 }
 
 const OUTCOME: Record<AutomationOutcome, string> = {
@@ -94,7 +96,7 @@ function Runs({ ruleId }: { ruleId: string }) {
   );
 }
 
-function RuleCard({ rule, names, onChanged }: { rule: AutomationRule; names: Names; onChanged: () => void }) {
+function RuleCard({ rule, names, values, onChanged }: { rule: AutomationRule; names: Names; values: Val; onChanged: () => void }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [history, setHistory] = useState(false);
@@ -114,9 +116,9 @@ function RuleCard({ rule, names, onChanged }: { rule: AutomationRule; names: Nam
         {rule.created_by === "llm" && <span className="badge view-only">Suggested by the assistant</span>}
         {rule.broken && <span className="badge warn">Needs fixing</span>}
       </header>
-      <p className="rule-line"><strong>When</strong> {describeTrigger(rule.trigger, names)}</p>
-      {rule.condition && <p className="rule-line"><strong>Only if</strong> {rule.condition.all.map((c) => describeClause(c, names)).join(" and ")}</p>}
-      <p className="rule-line"><strong>Then</strong> {describeAction(rule.action, names)}</p>
+      <p className="rule-line"><strong>When</strong> {describeTrigger(rule.trigger, names, values)}</p>
+      {rule.condition && <p className="rule-line"><strong>Only if</strong> {rule.condition.all.map((c) => describeClause(c, names, values)).join(" and ")}</p>}
+      <p className="rule-line"><strong>Then</strong> {describeAction(rule.action, names, values)}</p>
       <p className="muted small">
         At most once every {dur(rule.cooldown_s)}, {rule.max_runs_per_day} a day
         {rule.rooms && rule.rooms.length > 0 ? ` · ${rule.rooms.map(roomLabel).join(", ")}` : ""}
@@ -417,6 +419,7 @@ export function Automations() {
   const [err, setErr] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const names = makeNames(endpoints);
+  const values = makeValues(endpoints);
   const toast = useToast();
 
   const load = useCallback(async () => {
@@ -442,7 +445,7 @@ export function Automations() {
         <div className="auto-block" role="region" aria-label="Proposed rules">
           <h3 className="section-title">Proposed</h3>
           <p className="muted small">These rules do nothing until you approve them. Read each one first.</p>
-          <ul className="plain stack">{proposed.map((r) => <RuleCard key={r.rule_id} rule={r} names={names} onChanged={load} />)}</ul>
+          <ul className="plain stack">{proposed.map((r) => <RuleCard key={r.rule_id} rule={r} names={names} values={values} onChanged={load} />)}</ul>
         </div>
       )}
 
@@ -457,7 +460,7 @@ export function Automations() {
         {rules && others.length === 0 && !creating && (
           <div className="empty"><p><strong>No rules yet</strong></p><p className="small">A rule does one thing when something happens, like a notification when a door has been open too long.</p></div>
         )}
-        <ul className="plain stack">{others.map((r) => <RuleCard key={r.rule_id} rule={r} names={names} onChanged={load} />)}</ul>
+        <ul className="plain stack">{others.map((r) => <RuleCard key={r.rule_id} rule={r} names={names} values={values} onChanged={load} />)}</ul>
       </div>
     </section>
   );

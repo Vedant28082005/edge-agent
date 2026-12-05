@@ -74,6 +74,18 @@ export function formatValue(cap: Pick<Capability, "id" | "min" | "max" | "unit">
   return cap.unit ? `${num(v)} ${cap.unit}` : num(v);
 }
 
+/**
+ * A value inside a rule ("temperature is above 21.5°"). Same words as everywhere else, except that a threshold
+ * is a setting, not a reading: it is never rounded away, and a cover compared by size reads as a percentage.
+ */
+export function ruleValue(cap: Pick<Capability, "id" | "min" | "max" | "unit">, v: Value, compared = false): string {
+  if (typeof v === "number") {
+    if (isTemperature(cap.id, cap.unit)) return `${num(v)}°`;
+    if (cap.id === "position" && compared) return percent(v);
+  }
+  return formatValue(cap, v, true).toLowerCase();
+}
+
 // ---------------------------------------------------------------- time
 const timeFmt = new Intl.DateTimeFormat(LOCALE, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 const dayFmt = new Intl.DateTimeFormat(LOCALE, { day: "numeric", month: "short" });
@@ -112,7 +124,8 @@ function didPhrase(cap: CapLike, v: Value): string {
     return p === "Closed" ? "closed" : p === "Open" ? "opened" : `set to ${p.toLowerCase()}`;
   }
   const shown = formatValue(cap, v, true);
-  if (cap.id === "speed" || cap.id === "brightness") return `set to ${shown}`;
+  if (cap.id === "speed") return `set to ${shown.toLowerCase()}`; // "set to low", "set to speed 3 of 5"
+  if (cap.id === "brightness") return `set to ${shown}`;
   return `${capLabel(cap.id).toLowerCase()} set to ${shown}`;
 }
 

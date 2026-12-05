@@ -1,4 +1,4 @@
-import { actionText, boolWord, capLabel, coverPosition, fanSpeed, formatValue, roomLabel, roomSummary, stateSentence, when } from "../format";
+import { actionText, boolWord, capLabel, coverPosition, fanSpeed, formatValue, roomLabel, roomSummary, ruleValue, stateSentence, when } from "../format";
 import { door, lamp, thermo } from "../test/fixtures";
 import type { ActionLogEntry } from "../api/types";
 
@@ -18,6 +18,14 @@ describe("formatters", () => {
     expect(formatValue({ id: "brightness", unit: "%" }, 50)).toBe("50%");
     expect(formatValue({ id: "illuminance", unit: "lux" }, 123.456)).toBe("123.5 lux");
     expect(formatValue({ id: "temperature" }, null)).toBe("—");
+  });
+
+  it("values inside a rule use the same words, without rounding a threshold away", () => {
+    expect(ruleValue({ id: "temperature", unit: "C" }, 21.5, true)).toBe("21.5°");
+    expect(ruleValue({ id: "humidity", unit: "%" }, 60, true)).toBe("60%");
+    expect(ruleValue({ id: "position", min: 0, max: 100 }, 50, true)).toBe("50%");
+    expect(ruleValue({ id: "position", min: 0, max: 100 }, 0)).toBe("closed");
+    expect(ruleValue({ id: "power" }, true)).toBe("on");
   });
 
   it("fan speed words come from the range", () => {
@@ -62,6 +70,8 @@ describe("formatters", () => {
   it("activity rows read as sentences", () => {
     expect(actionText(entry({}), lamp)).toBe("Ceiling light turned off");
     expect(actionText(entry({ capability: "brightness", value: 40 }), lamp)).toBe("Ceiling light set to 40%");
+    const fan = { ...lamp, name: "Bedroom fan", capabilities: [{ id: "speed", kind: "actuator" as const, type: "int" as const, min: 1, max: 3 }] };
+    expect(actionText(entry({ capability: "speed", value: 1 }), fan)).toBe("Bedroom fan set to low");
     expect(actionText(entry({ capability: "lock", value: "unlocked" }), door)).toBe("Front door unlocked");
     expect(actionText(entry({ status: "failed" }), lamp)).toBe("Ceiling light: turn off");
     expect(actionText(entry({ capability: "lock", value: "unlocked", status: "denied" }), door)).toBe("Front door: unlock");

@@ -139,7 +139,7 @@ function NodeRow({ node, rooms, reload }: { node: Node; rooms: string[]; reload:
           <h3 className="node-title">{pending ? <code>{node.node_id}</code> : title}</h3>
           <p className="device-sub">
             {pending ? "Waiting for approval" : [single ? roomLabel(single.room) : null, single && !single.enabled ? "Paused" : null].filter(Boolean).join(" · ")}
-            {node.status === "offline" && <span className="status status-warn">{single ? " · " : ""}Not responding</span>}
+            {node.status === "offline" && <>{single ? " · " : ""}<span className="status status-warn">Not responding</span></>}
           </p>
         </div>
       </header>

@@ -14,7 +14,7 @@ body {
 }
 
 h1, h2, h3, h4 { margin: 0; font-family: var(--font-sans); font-weight: 500; } /* Inter ships 400/500 only; Instrument Serif 400 only */
-.content > section > h2, .page-title { font-family: var(--font-display); font-size: 28px; line-height: 32px; font-weight: 400; margin-bottom: var(--space-4); display: flex; align-items: center; gap: var(--space-2); }
+.content > section > h2, .content > section > header > h2, .page-title { font-family: var(--font-display); font-size: 28px; line-height: 32px; font-weight: 400; margin-bottom: var(--space-4); display: flex; align-items: center; gap: var(--space-2); }
 
 a { color: inherit; }
 
@@ -142,10 +142,11 @@ button.icon-btn:hover { color: var(--ink); background: var(--surface-2); }
 
 .devices-layout { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
 .devices-main { min-width: 0; }
+/* Room tabs across the top; on a wide screen the other rooms sit beside the cards. */
+.devices-layout .room-tabs.segmented { align-self: flex-start; margin: 0; }
 @media (min-width: 1024px) {
-  .devices-layout { flex-direction: row; align-items: flex-start; }
-  .devices-main { flex: 1; }
-  .rail { width: 240px; flex-shrink: 0; }
+  .devices-layout { display: grid; grid-template-columns: minmax(0, 1fr) 240px; align-items: start; }
+  .devices-layout .room-tabs { grid-column: 1 / -1; justify-self: start; }
 }
 
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); padding: var(--space-4); display: flex; flex-direction: column; gap: var(--space-2); }
@@ -170,15 +171,16 @@ button.icon-btn:hover { color: var(--ink); background: var(--surface-2); }
 .cap-name { min-width: 90px; color: var(--ink-2); font-size: 14px; }
 .sensors { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-6); align-items: baseline; }
 .sensor { display: flex; align-items: baseline; gap: var(--space-2); }
+.sensor .cap-name { min-width: 0; }
 .sensor-value { font-size: 22px; line-height: 28px; font-weight: 500; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .cmd-pending { font-size: 14px; color: var(--ink-2); }
 .cmd-pending:empty { display: none; }
-.cmd-failed { align-items: center; margin: 0; font-size: 14px; width: 100%; }
-.cmd-failed::before { margin-top: 0; }
+.err.cmd-failed { align-items: center; margin: 0; font-size: 14px; width: 100%; }
+.err.cmd-failed::before { margin-top: 0; }
 
 /* ---------- Scenes ---------- */
-.scenes { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: flex-start; margin-bottom: var(--space-4); }
+ul.scenes { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: flex-start; margin-bottom: var(--space-4); }
 .scenes li { display: flex; flex-direction: column; gap: var(--space-1); max-width: 100%; }
 button.scene { display: inline-flex; align-items: center; gap: var(--space-2); border-radius: var(--radius-pill); border-color: var(--line-strong); max-width: 100%; }
 button.scene .icon { color: var(--on); }
@@ -200,7 +202,7 @@ button.scene .icon { color: var(--on); }
 }
 .rail h3 { font-weight: 500; font-size: 14px; color: var(--ink-2); margin-bottom: var(--space-3); }
 .rail-room {
-  display: flex; align-items: center; justify-content: space-between; gap: var(--space-2);
+  display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-1);
   width: 100%; text-align: left; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-md);
   padding: var(--space-3); margin-bottom: var(--space-2); min-height: var(--tap-min);
 }
@@ -465,3 +467,6 @@ select.quiet { background: transparent; border-color: var(--line-strong); }
 .cards { align-items: start; }
 .users-table td { vertical-align: top; }
 @media (min-width: 720px) and (max-width: 1099px) { .users-table .checklist label { padding: 0 var(--space-1); } }
+.stack .checklist label { flex-direction: row; align-items: center; }
+.content > section > header.row { margin-bottom: var(--space-3); }
+.content > section > header.row > h2 { margin: 0; }
