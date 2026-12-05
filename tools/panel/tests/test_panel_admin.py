@@ -415,6 +415,30 @@ def test_backup_colour(age, want):
     assert colour("backup", age_hours=age) == want
 
 
+# (total, online, colour); None = the row is left out
+@pytest.mark.parametrize("total,online,want", [(4, 4, "g"), (4, 3, "o"), (4, 1, "o"), (4, 0, "r"), (1, 0, "r"),
+                                               (0, 0, "g"), (None, None, None), (4, None, None)])
+def test_node_colour(total, online, want):
+    rows = pa.AdminUI._health_admin({"nodes": {"total": total, "online": online, "stale": []}},
+                                    lambda label, ok, text: ok)
+    assert rows == ([] if want is None else [want])
+
+
+@pytest.mark.parametrize("online,want", [(2, "o"), (0, "r")])
+def test_offline_names_have_the_colour_of_the_node_row(online, want):
+    rows = pa.AdminUI._health_admin({"nodes": {"total": 3, "online": online, "stale": ["Fan"]}},
+                                    lambda label, ok, text: ok)
+    assert rows == [want, want]
+
+
+@pytest.mark.skipif(not DASHBOARD.is_file(), reason="this checkout has no dashboard System page (before v27)")
+def test_node_rule_is_the_dashboards():
+    """test_node_colour is this rule in the panel's letters: if the dashboard changes it, both must change."""
+    text = DASHBOARD.read_text(encoding="utf-8")
+    assert 'if (n.total === null || n.online === null) return { label, tone: "off", value: "Unknown" };' in text
+    assert 'const tone: Tone = n.online === n.total ? "ok" : n.online === 0 ? "risk" : "warn";' in text
+
+
 def test_amber_reaches_the_panel(rig, gw):
     gw.health["admin"] = {"disk": {"brain_pct": 82, "vlmpi_pct": 93}, "backup": {"age_hours": 30}}
     rig.unlock()
