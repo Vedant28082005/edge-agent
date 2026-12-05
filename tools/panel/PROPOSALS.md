@@ -1,4 +1,4 @@
-# Proposals (nothing here is implemented)
+# Proposals (not implemented unless marked)
 
 ## 1. `/system/health` extension (declined for now)
 
@@ -39,7 +39,7 @@ Recommended, as its own change. The API already has everything (`GET/POST /scene
 
 Until then: `tools\scenes\make-scene.ps1`.
 
-## 5. Read serial between tile redraws (sketch change, not made, not tested)
+## 5. Read serial between tile redraws (in sketch v2.0; not yet tried on hardware)
 
 `loop()` does not read the 64-byte receive buffer while `redraw()` draws. The bridge works around it by pacing; this
 would remove the dependence on guessed redraw times. In `tft_panel.ino`, in `redraw()`, replace

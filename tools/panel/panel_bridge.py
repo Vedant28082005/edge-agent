@@ -1,22 +1,31 @@
 #!/usr/bin/env python3
-"""Edge Home panel bridge: USB serial <-> Uno touch panel (tft_panel.ino v1) <-> gateway REST API (3.0.1).
+"""Edge Home panel bridge: USB serial <-> Uno touch panel (tft_panel.ino v1 or v2) <-> gateway (REST + WebSocket).
 
     python panel_bridge.py --port COM8 --fake                          demo data, no gateway
     python panel_bridge.py --gateway https://... --probe               log in, print what the panel would read, exit
     python panel_bridge.py --port /dev/edge-panel --gateway http://127.0.0.1:8000 --password-file FILE
+    sudo python3 -I panel_bridge.py --set-pin | --setup-admin          on the brain, for the Admin tab (hidden prompts)
 
-Needs pyserial (Debian: apt install python3-serial). --probe needs no serial library.
+Needs pyserial (Debian: apt install python3-serial) and nothing else. --probe needs no serial library.
 
-Serial protocol, 115200, one ASCII line per message (defined at the top of firmware/tft_panel/tft_panel.ino):
+Serial protocol, 115200, one ASCII line per message of at most 47 characters. The sketch says which version it is with
+`HELLO panel1 v1|v2`; until it does, v1 is assumed (the v1.3 sketch keeps working with this bridge).
     to the Uno    PING | DN n gen | D i type state risk name | V i [value] | SN n | S i name | Y llm vlm stt pending
                   | T HH:MM | TOAST text
-    from the Uno  HELLO | SYNC | A T|S index gen | HB | PONG | RAW... | TST...
+    v2 adds       DN total gen off | SN total off   (D, V, S then number the 6 visible slots)  | Y ... live
+                  | PING n | AK message | AS total off gen title | AR slot kind+color text
+    from the Uno  HELLO | SYNC | A T|S index gen | HB | PONG | CAL... | TST...
+    v2 adds       W D|S|A off | PONG n drawn | N | X | K 0-9<> | R slot gen | H slot gen | G | Q | TL level
 
-The panel never confirms a `risk: confirm` action. The password is read from a file or a hidden prompt and is
-never logged or sent to the Uno. One thread handles serial reads, taps and refreshes, so they cannot overlap.
+The panel never confirms a `risk: confirm` action. Passwords are read from files or hidden prompts and are never logged
+or sent to the Uno; neither are PIN digits (see panel_admin.py). One thread handles serial reads, taps, refreshes and
+gateway events, so they cannot overlap; the WebSocket reader thread only queues what arrives.
 
 The Uno has a 64-byte receive buffer that it does not read while it redraws, so only lines that changed are sent, a
 few ms apart, and each changed line is sent once more a second later in case it was lost.
+
+A state event from the gateway is pushed within COALESCE_S. While the WebSocket is down the devices are polled every
+FALLBACK_S, and the v2 System screen says so.
 
 After an accepted tap the new state is shown at once and kept until the gateway reports it (or OPTIMISTIC_S). A
 device that is online but reports no value keeps its last one for HOLD_S. Offline and gateway-down show at once.
@@ -25,12 +34,14 @@ The Uno shows the link red after 15 s without a line. Every gateway request has 
 and a PING goes out before a request if the line has been quiet, so a chain of slow requests never adds up to silence.
 """
 import argparse
+import collections
 import dataclasses
 import http.client
 import json
 import logging
 import os
 import random
+import re
 import sys
 import threading
 import time
@@ -38,9 +49,19 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))    # `python3 -I` does not add the script's directory
+import panel_admin  # noqa: E402
+import panel_ws  # noqa: E402
+
 log = logging.getLogger("panel")
 
-MAXDEV, MAXSCN, NAMELEN = 12, 6, 11
+MAXDEV, MAXSCN, NAMELEN = 12, 6, 11              # what the v1 sketch holds
+MAXDEV2, MAXSCN2, WINDOW, ROW = 48, 24, 6, 3     # v2: the lists are windowed, 6 tiles of 3 per row
+COALESCE_S = 0.05                                # gateway events within this are one push
+FALLBACK_S = 2.0                                 # device poll while the WebSocket is down
+LIVE_GRACE_S = 3.0                               # a reconnect shorter than this is not shown as polling
+SERIAL_TIMEOUT_S = 0.02                          # how long a loop turn waits for the Uno
+PROBE_EVERY = 10                                 # log latency figures after this many samples
 PING_S, DEVICES_S, SLOW_S = 5.0, 20.0, 60.0      # keep-alive, device refresh, scenes + health refresh
 SYNC_MIN_S = 2.0                                 # a chattering Uno cannot make us hammer the gateway
 RESEND_S = 1.0                                   # once more: after SYNC, an action or a change
@@ -57,6 +78,10 @@ QUIET_S = 1.0                                    # quiet for this long: PING bef
 MAX_LINE, MAX_BODY = 128, 1_000_000
 LOGIN_BAD_PW_S, LOGIN_MAX_WAIT_S, LOCKOUT_DEFAULT_S = 300.0, 3600.0, 900.0
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
+TICKET_RE = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
+# the only lines from the Uno that are ever written to the log: key presses (the PIN) and anything garbled are not
+LOGGED_RE = re.compile(r"^(HELLO panel1 v\d|SYNC|A [TS] \d{1,3} \d{1,3}|W [DS] \d{1,3}|CAL( -?\d{1,5}){4}|TL \d)$")
+ADMIN_CMDS = ("N", "X", "K", "R", "H", "G", "Q")
 
 
 @dataclasses.dataclass
@@ -148,7 +173,8 @@ class GatewayBackend:
         self.user, self.read_password = username, read_password
         self.clock, self.timeout = clock, timeout
         self.heartbeat = lambda: None                      # called before each request; the Bridge sets it
-        self.access = self.refresh_tok = None
+        self.access = self.refresh_tok = self.role = None
+        self.raw = {}                                       # endpoint id -> the gateway's last description of it
         self.expires = 0.0
         self.blocked_until = 0.0
         self.rejected = 0
@@ -205,6 +231,7 @@ class GatewayBackend:
         except (KeyError, TypeError):
             raise GatewayDown("token answer without tokens") from None
         self.expires = self.clock() + 14 * 60            # access tokens last 15 min by default
+        self.role = j.get("role")
         self.rejected = 0
 
     @staticmethod
@@ -255,7 +282,30 @@ class GatewayBackend:
         self._login()
         return self.access
 
-    def _call(self, method, path, body=None):
+    def drop(self):
+        """Forget the tokens. The back-off after a refused login is kept."""
+        self.access = self.refresh_tok = self.role = None
+        self.expires = 0.0
+
+    def login_now(self):
+        self.drop()
+        self._login()
+
+    def ws_ticket(self):
+        """A single-use ticket. The socket ends with the access token that asked for it, so ask with a young one."""
+        if self.refresh_tok and self.expires - self.clock() < 13 * 60:
+            self.access = None
+        st, j, headers = self._http("POST", "/ws/ticket", None, self._token())
+        if st == 429:
+            raise panel_ws.RateLimited(self._retry_after(headers, panel_ws.LIMITED_MIN_S))
+        if st == 401:
+            self.access = None
+        ticket = j.get("ticket") if isinstance(j, dict) else None
+        if st != 200 or not isinstance(ticket, str) or not TICKET_RE.match(ticket):
+            raise GatewayDown(f"POST /ws/ticket: HTTP {st}")
+        return ticket
+
+    def call(self, method, path, body=None):
         st, j, _ = self._http(method, path, body, self._token())
         if st == 401:                                    # nothing was executed, so one retry is safe
             self.access = None
@@ -263,7 +313,7 @@ class GatewayBackend:
         return st, j
 
     def _get_list(self, path):
-        st, j = self._call("GET", path)
+        st, j = self.call("GET", path)
         if st != 200 or not isinstance(j, list):
             raise GatewayDown(f"GET {path}: HTTP {st}")
         return [x for x in j if isinstance(x, dict)]
@@ -318,7 +368,20 @@ class GatewayBackend:
                       risky=(it.get("risk") == "confirm"), value=value, online=it.get("online") is True)
 
     def devices(self):
-        return [self._device(it) for it in self._get_list("/devices") if it.get("endpoint_id")]
+        self.raw = {str(it["endpoint_id"]): it for it in self._get_list("/devices") if it.get("endpoint_id")}
+        return self.cached_devices()
+
+    def cached_devices(self):
+        return [self._device(it) for it in self.raw.values()]
+
+    def apply_state(self, endpoint_id, values):
+        """A `state` event on top of the last read. -> False if that device is not known (read the list again)."""
+        item = self.raw.get(endpoint_id)
+        if item is None or not isinstance(values, dict):
+            return False
+        old = item.get("state") if isinstance(item.get("state"), dict) else {}
+        item["state"] = {**old, **values}
+        return True
 
     def scenes(self):
         return [(str(it["scene_id"]), str(it.get("name") or it["scene_id"]))
@@ -326,7 +389,7 @@ class GatewayBackend:
 
     # ---- actions: a POST is never repeated after a network error (it may have happened) ----
     def _action(self, path, body=None):
-        st, j = self._call("POST", path, body)
+        st, j = self.call("POST", path, body)
         j = j if isinstance(j, dict) else {}
         if st == 409 and (j.get("error") == "confirmation_required" or j.get("status") == "needs_confirmation"):
             raise NeedsApp()
@@ -353,7 +416,7 @@ class GatewayBackend:
 
     def status(self):
         # "up" only means the service ANSWERED: a model that failed to load still counts as up.
-        st, j = self._call("GET", "/system/health")
+        st, j = self.call("GET", "/system/health")
         if st != 200 or not isinstance(j, dict):
             return (2, 2, 2, 0)
         up = {n.get("name"): n.get("up") is True for n in j.get("nodes", []) if isinstance(n, dict)}
@@ -366,7 +429,7 @@ class GatewayBackend:
 
     def probe(self):
         for path in ("/devices", "/scenes", "/system/health"):
-            st, j = self._call("GET", path)
+            st, j = self.call("GET", path)
             print(f"--- GET {path} -> {st}")
             print(json.dumps(j, indent=1)[:2500])
 
@@ -374,8 +437,20 @@ class GatewayBackend:
 class Bridge:
     """Protocol logic for one serial port at a time. `step()` must be called repeatedly."""
 
-    def __init__(self, backend, clock=time.monotonic, gen=None, sleep=time.sleep):
+    def __init__(self, backend, clock=time.monotonic, gen=None, sleep=time.sleep, events=None, admin=None):
         self.be, self.clock, self.sleep = backend, clock, sleep
+        self.events, self.admin = events, admin      # panel_ws.EventStream and panel_admin.AdminUI, or None
+        self.proto = 1                       # what the sketch said in HELLO
+        self.win = {"D": 0, "S": 0}          # first item of the visible window (v2)
+        self.flush_at = None                 # gateway events are waiting to be pushed until then
+        self.event_at = None                 # when the first of them arrived
+        self.refetch = self.refetch_slow = False
+        self.down_since = float("-inf")
+        self.next_count = 0.0
+        self.probes = {}                     # number -> when the event that the probe follows arrived
+        self.probe_n = 0
+        self.latency = collections.deque(maxlen=200)
+        self.measured = 0
         self.ser = None
         self.buf = b""
         self.queue = []                      # (line from the Uno, (devices, scenes) its screen showed then)
@@ -395,6 +470,21 @@ class Bridge:
         self.sent_at = self.free_at = float("-inf")
         if hasattr(backend, "heartbeat"):
             backend.heartbeat = self.heartbeat
+        if admin is not None:
+            admin.toast = self.toast
+            admin.live = self.live
+            if admin.be is not None:
+                admin.be.heartbeat = self.heartbeat
+
+    def live(self):
+        """-> True/False for the System screen, None if this bridge has no WebSocket at all."""
+        if self.events is None:
+            return None
+        return self.events.live or self.clock() - self.down_since < LIVE_GRACE_S
+
+    def toast(self, text):
+        if self.ser is not None:
+            self.send("TOAST " + text[:16])
 
     # ---- serial ----
     def attach(self, port):
@@ -403,6 +493,9 @@ class Bridge:
         self.next_ping = self.next_devices = self.next_slow = self.clock()
         self.resend_at = None
         self.free_at = float("-inf")
+        self.proto, self.win, self.probes = 1, {"D": 0, "S": 0}, {}    # opening the port resets the Uno: it says HELLO
+        if self.admin is not None:
+            self.admin.leave()
 
     def send(self, line, pause=LINE_GAP_S):
         """Write one line, no sooner than the pause asked for by the line before."""
@@ -434,33 +527,137 @@ class Bridge:
 
     def step(self):
         """One loop turn: read what arrived, then the timers. Serial errors (OSError) go to the caller."""
-        self._take(self.ser.read(64))
+        self._take(self.ser.read(getattr(self.ser, "in_waiting", 0) or 1))     # returns as soon as something is there
         while self.queue:
             self._line(*self.queue.pop(0))
+        if self.events is not None:
+            self._events()
         now = self.clock()
         if now >= self.next_ping:
             self.ping()
+        if self.flush_at is not None and now >= self.flush_at:
+            self._flush()
         if now >= self.next_devices:
             self.refresh()
         elif self.resend_at is not None and now >= self.resend_at:
             self.resend_at = None
             self.push(full=True, repeat=False)           # no gateway request
+        self._admin_tick()
         self._send_again()
 
     def _line(self, raw, shown):
         line = raw[:MAX_LINE].decode("ascii", "replace").strip()
         if not line or line in ("HB", "PONG") or line.startswith(("RAW", "TST")):
             return
-        log.info("<- %r", line[:40])
+        if line.startswith("PONG "):
+            self._pong(line.split())
+            return
+        if LOGGED_RE.match(line):
+            log.info("<- %r", line)
         try:
             self.handle(line, shown)
         except OSError:
             raise
         except Exception as e:                           # a bad line must not stop the bridge
-            log.warning("ignored line %r: %s", line[:40], type(e).__name__)
+            log.warning("ignored a line from the panel: %s", type(e).__name__)
+
+    # ---- gateway events ----
+    def _events(self):
+        for what, at, msg in self.events.poll():
+            now = self.clock()
+            if what == "open":                           # events were missed while it was down: read everything
+                self.refetch = self.refetch_slow = True
+                self.flush_at = now
+            elif what == "closed":
+                if now - self.down_since > LIVE_GRACE_S:
+                    self.down_since = now
+                self.next_devices = min(self.next_devices, now + FALLBACK_S)
+            else:
+                self._event(at, msg)
+        if self.up and self.sent.get("Y", "").endswith(" 1") and self.live() is False:
+            self.push()                                  # the System screen must say that it polls now
+
+    def _event(self, at, msg):
+        kind = msg.get("type")
+        if kind in ("registry_changed", "automations_changed") and self.admin is not None and self.admin.open:
+            self.admin.changed(kind)
+            self._admin_push()
+        if kind == "state":
+            ep = msg.get("endpoint_id")
+            if not (isinstance(ep, str) and self.up and self.be.apply_state(ep, msg.get("values"))):
+                self.refetch = True
+        elif kind == "registry_changed":                 # also: a node went online or offline
+            self.refetch = True
+        elif kind == "scenes_changed":
+            self.refetch = self.refetch_slow = True
+        else:
+            return
+        if self.flush_at is None:
+            self.flush_at, self.event_at = self.clock() + COALESCE_S, at
+
+    def _flush(self):
+        refetch, slow, at = self.refetch, self.refetch_slow, self.event_at
+        self.flush_at = self.event_at = None
+        self.refetch = self.refetch_slow = False
+        if refetch or not self.up:
+            self.refresh(slow=slow, event_at=at)
+            return
+        self._devices = self._merge(self.be.cached_devices())
+        self.next_devices = self._next_read(self.clock())
+        self.push(event_at=at)
+
+    def _pong(self, parts):
+        """`PONG n drawn`: the Uno has redrawn what came after `PING n`."""
+        if len(parts) != 3 or not parts[1].isdigit():
+            return
+        at = self.probes.pop(int(parts[1]), None)
+        if at is None or parts[2] != "1":
+            return                                       # nothing was drawn: that device is not on the screen
+        ms = (self.clock() - at) * 1000
+        self.latency.append(ms)
+        self.measured += 1
+        log.debug("latency: %.0f ms", ms)
+        if self.measured % PROBE_EVERY == 0:
+            p50, p95, worst = percentiles(self.latency)
+            log.info("latency event->redraw, last %d: p50 %.0f ms, p95 %.0f ms, max %.0f ms", len(self.latency),
+                     p50, p95, worst)
+
+    # ---- admin tab ----
+    def _admin_input(self, cmd, args):
+        if self.admin is None:
+            return
+        self.admin.command(cmd, args)
+        self._admin_push()
+
+    def _admin_push(self):
+        if self.admin.fresh:                             # the Uno may not have these lines (new screen, new login)
+            self._forget(_is_admin_slot)
+            self.admin.fresh = False
+        self.push()
+
+    def _admin_tick(self):
+        a = self.admin
+        if a is None or not a.open:
+            return
+        now = self.clock()
+        if a.tick():
+            self._admin_push()
+        elif not a.unlocked and now >= self.next_count:   # the lockout countdown
+            self.next_count = now + 1.0
+            if self.sent.get("AK") not in (None, f"AK {a.message()}"):
+                self.push(repeat=False)
+
+    def _leave_admin(self):
+        if self.admin is not None and self.admin.open:
+            self.admin.leave()
+            self._forget(_is_admin_slot)
+
+    def _forget(self, which):
+        self.sent = {k: v for k, v in self.sent.items() if not which(k)}
+        self.again = {k: v for k, v in self.again.items() if not which(k)}
 
     # ---- state ----
-    def refresh(self, slow=False, full=False):
+    def refresh(self, slow=False, full=False, event_at=None):
         """Fetch (devices; scenes and health when due or asked) and send what changed (everything if `full`)."""
         now = self.clock()
         slow = slow or now >= self.next_slow or not self.up
@@ -474,8 +671,8 @@ class Bridge:
             self._devices = self._merge(devices)
             if not self.up:
                 log.info("gateway link up")
-            if len(devices) > MAXDEV or len(self._scenes) > MAXSCN:
-                log.debug("panel shows %d devices and %d scenes at most", MAXDEV, MAXSCN)
+            if len(devices) > self._limit("D") or len(self._scenes) > self._limit("S"):
+                log.debug("panel shows %d devices and %d scenes at most", self._limit("D"), self._limit("S"))
             self.up = True
         except GatewayDown as e:
             if self.up or self._sig is None:
@@ -483,7 +680,12 @@ class Bridge:
             self.up = False
             self.optimistic, self.known, self.missing = {}, {}, {}
         self.next_devices = self._next_read(now)
-        self.push(full=full, repeat=not full)
+        self.push(full=full, repeat=not full, event_at=event_at)
+
+    def _limit(self, kind):
+        if self.proto == 2:
+            return MAXDEV2 if kind == "D" else MAXSCN2
+        return MAXDEV if kind == "D" else MAXSCN
 
     def _merge(self, devices):
         """What to show for a fresh device list: the gateway's values, except inside the two short windows."""
@@ -521,43 +723,67 @@ class Bridge:
     def _next_read(self, now):
         ends = [until for _, until, _ in self.optimistic.values()]
         ends += [t + HOLD_S for k, t in self.missing.items() if k in self.known and now < t + HOLD_S]
-        return min(now + HOLD_POLL_S, *ends) if ends else now + DEVICES_S
+        if ends:
+            return min(now + HOLD_POLL_S, *ends)
+        if self.events is None:
+            return now + DEVICES_S
+        return now + (SLOW_S if self.events.live else FALLBACK_S)      # live: only a safety re-read
 
     def _frame(self):
-        """-> (devices shown, scenes shown, {slot: line} in sending order)."""
-        devs = self._devices[:MAXDEV]
+        """-> (devices shown, scenes shown, {slot: line} in sending order). With v2 "shown" is the whole list: the
+        Uno holds a window of it and names items by their place in the list."""
+        v2 = self.proto == 2
+        devs = self._devices[:self._limit("D")]
         if not self.up:                                  # never show a last value as current
             devs = [dataclasses.replace(d, state="u", value="") for d in devs]
-        scn = self._scenes[:MAXSCN]
+        scn = self._scenes[:self._limit("S")]
         sig = ([(d.id, d.type, d.risky, d.name) for d in devs], list(scn))
         if sig != self._sig:                             # new generation when the lists change, not their states
             self._sig = sig
             self.gen = (self.gen + 1) % 256
-        lines = {"DN": f"DN {len(devs)} {self.gen}"}
-        for i, d in enumerate(devs):
+        if v2:
+            self.win = {"D": clamp_window(self.win["D"], len(devs)), "S": clamp_window(self.win["S"], len(scn))}
+            d_off, s_off = self.win["D"], self.win["S"]
+            d_shown, s_shown = devs[d_off:d_off + WINDOW], scn[s_off:s_off + WINDOW]
+            lines = {"DN": f"DN {len(devs)} {self.gen} {d_off}"}
+        else:
+            d_shown, s_shown = devs, scn
+            lines = {"DN": f"DN {len(devs)} {self.gen}"}
+        for i, d in enumerate(d_shown):
             lines["D", i] = f"D {i} {d.type} {d.state} {1 if d.risky else 0} {clean(d.name, NAMELEN)}"
             lines["V", i] = f"V {i} {clean(d.value, 6) if d.value else ''}".rstrip()
-        lines["SN"] = f"SN {len(scn)}"
-        for i, (_, name) in enumerate(scn):
+        lines["SN"] = f"SN {len(scn)} {self.win['S']}" if v2 else f"SN {len(scn)}"
+        for i, (_, name) in enumerate(s_shown):
             lines["S", i] = f"S {i} {clean(name, NAMELEN)}"
         llm, vlm, stt, pending = self._status if self.up else (2, 2, 2, 0)
         lines["Y"] = f"Y {llm} {vlm} {stt} {min(int(pending), 9)}"
+        if v2:
+            lines["Y"] += " 0" if self.live() is False else " 1"
+            if self.admin is not None:
+                lines.update(self.admin.lines())
         lines["T"] = "T " + time.strftime("%H:%M")
         return devs, scn, lines
 
-    def push(self, full=False, repeat=True):
+    def push(self, full=False, repeat=True, event_at=None):
         """Send the lines that differ from what the Uno was given; all of them if asked, or if a count or the
-        generation changed. With `repeat`, each changed line goes out once more after RESEND_S."""
+        generation changed. With `repeat`, each changed line goes out once more after RESEND_S. With `event_at`, a
+        numbered PING goes before the last tile line, to time the redraw."""
         self._take(self.ser.read(self.ser.in_waiting) if getattr(self.ser, "in_waiting", 0) else b"")  # old screen's taps
         devs, scn, lines = self._frame()
-        full = full or any(self.sent.get(k) != lines[k] for k in ("DN", "SN"))
+        full = full or any(self.sent.get(k, "").split()[:n] != lines[k].split()[:n] for k, n in (("DN", 3), ("SN", 2)))
         changed = [k for k, line in lines.items() if self.sent.get(k) != line]
         self.devs, self.scn = devs, scn
+        timed = None
+        if event_at is not None and self.proto == 2 and not full:
+            tiles = [k for k in changed if isinstance(k, tuple) and k[0] in ("D", "V")]
+            timed = tiles[-1] if tiles else None
         for k in (lines if full else changed):
-            if k in ("DN", "SN") and self.sent.get(k, "").split()[:2] != lines[k].split()[:2]:
+            if k in ("DN", "SN", "AK", "AS") and self.sent.get(k, "").split()[:2] != lines[k].split()[:2]:
                 pause = REDRAW_GAP_S
             else:
                 pause = TILE_GAP_S if self._repaints(k) and k in changed else LINE_GAP_S
+            if k == timed:
+                self._probe(event_at)
             self.send(lines[k], pause)
         self.sent = lines
         if full:
@@ -566,9 +792,16 @@ class Bridge:
             due = self.clock() + RESEND_S
             self.again.update({k: due for k in changed if k != "T"})
 
+    def _probe(self, event_at):
+        now = self.clock()
+        self.probes = {n: t for n, t in self.probes.items() if now - t < 5.0}
+        self.probe_n = self.probe_n % 999 + 1             # never 0: the sketch reads that as no number
+        self.probes[self.probe_n] = event_at
+        self.send(f"PING {self.probe_n}", 0.0)           # short enough to share the buffer with the tile line
+
     @staticmethod
     def _repaints(slot):
-        return isinstance(slot, tuple) and slot[0] in ("D", "V")
+        return isinstance(slot, tuple) and slot[0] in ("D", "V", "AR")
 
     def _send_again(self):
         now = self.clock()
@@ -584,6 +817,25 @@ class Bridge:
     def handle(self, line, shown=None):
         """`shown` is (devices, scenes) as the screen had them when the line arrived."""
         parts = line.split()
+        if not parts:
+            return
+        if parts[0] == "HELLO":
+            self.proto = 2 if parts[-1] == "v2" else 1
+            self.win, self.sent, self.again, self.probes = {"D": 0, "S": 0}, {}, {}, {}
+            if self.admin is not None:
+                self.admin.leave()
+            return                                       # SYNC follows
+        if self.proto == 2:
+            if parts[0] in ADMIN_CMDS:
+                self._admin_input(parts[0], parts[1:])
+                return
+            if parts[0] == "W" and len(parts) == 3 and parts[2].isdigit():
+                if parts[1] == "A":
+                    self._admin_input("W", parts[2:])
+                elif parts[1] in ("D", "S"):
+                    self._leave_admin()
+                    self._window(parts[1], int(parts[2]))
+                return
         if parts == ["SYNC"]:
             if self.clock() - self.fetched_at < SYNC_MIN_S:
                 self.push(full=True, repeat=False)
@@ -592,7 +844,8 @@ class Bridge:
             self.resend_at = self.clock() + RESEND_S
             return
         if len(parts) != 4 or parts[0] != "A" or parts[1] not in ("T", "S"):
-            return                                       # HELLO and unknown lines
+            return                                       # unknown lines
+        self._leave_admin()                              # a tap on a tile: the Admin tab is not on the screen
         kind, idx, gen = parts[1], int(parts[2]), int(parts[3])
         if gen != self.gen:                              # the panel has an old list: do nothing, send it all again
             self.send("TOAST Refreshed")
@@ -618,8 +871,32 @@ class Bridge:
                 log.warning("action failed: %s", e)
                 self.send("TOAST Failed")
         self.refresh()
-        if kind == "T":                                  # the Uno may have been redrawing: this device once more
-            self.again["D", idx] = self.again["V", idx] = self.clock() + RESEND_S
+        slot = idx - self.win["D"] if self.proto == 2 else idx
+        if kind == "T" and (self.proto == 1 or 0 <= slot < WINDOW):   # the Uno may have been redrawing: once more
+            self.again["D", slot] = self.again["V", slot] = self.clock() + RESEND_S
+
+    def _window(self, kind, offset):
+        """The Uno scrolled: it moved the rows it keeps and wants the rest. Do the same to what it is known to have."""
+        total = len(self.devs if kind == "D" else self.scn)
+        new = clamp_window(offset, total)
+        delta, self.win[kind] = new - self.win[kind], new
+        prefixes = ("D", "V") if kind == "D" else ("S",)
+        mine = {k: v for k, v in self.sent.items() if isinstance(k, tuple) and k[0] in prefixes}
+        self._forget(lambda k: k in mine)
+        kept = {}
+        if delta and new == offset and abs(delta) < WINDOW:
+            for (p, slot), line in mine.items():
+                to = slot - delta
+                if 0 <= to < WINDOW:
+                    kept[p, to] = f"{p} {to}" + line[len(f"{p} {slot}"):]
+        self.sent.update(kept)
+        # The sketch ignores rows until it hears DN/SN, so send that even if the clamped window did not move.
+        head, parts = ("DN", 3) if kind == "D" else ("SN", 2)
+        if head in self.sent:
+            self.sent[head] = " ".join(self.sent[head].split()[:parts])
+        self.push()
+        due = self.clock() + RESEND_S
+        self.again.update({k: due for k in kept if k in self.sent})   # in case the Uno's rows are not what we think
 
     def _expect(self, item, verified):
         """The set was accepted: show the new state at once, before reading it back."""
@@ -627,6 +904,26 @@ class Bridge:
         self.optimistic[item.id] = (want, self.clock() + OPTIMISTIC_S, verified)
         self._devices = [dataclasses.replace(d, state=want, value="") if d.id == item.id else d for d in self._devices]
         self.push()
+
+
+def _is_admin_slot(k):
+    return k in ("AK", "AS") or isinstance(k, tuple) and k[0] == "AR"
+
+
+def clamp_window(offset, total):
+    """A window starts on a row, and the last one shows the last row."""
+    last = max(0, -(-total // ROW) * ROW - WINDOW)
+    return min(max(0, offset // ROW * ROW), last)
+
+
+def percentiles(samples):
+    """-> (p50, p95, max), nearest rank."""
+    ordered = sorted(samples)
+
+    def rank(p):
+        return ordered[max(0, -(-p * len(ordered) // 100) - 1)]
+
+    return rank(50), rank(95), ordered[-1]
 
 
 def serve(open_port, bridge, stop=lambda: False, sleep=time.sleep, alive=lambda: True):
@@ -686,8 +983,33 @@ def main(argv=None):
     ap.add_argument("--user", default="panel")
     ap.add_argument("--password-file", help="file holding the panel password (otherwise a hidden prompt)")
     ap.add_argument("--probe", action="store_true", help="log in, print /devices /scenes /system/health, and exit")
+    ap.add_argument("--no-ws", action="store_true", help="do not use the gateway WebSocket, only poll")
+    ap.add_argument("--admin-dir", default=os.environ.get("CREDENTIALS_DIRECTORY"),
+                    help="directory holding panel-admin.pin and panel-admin.password (default: systemd credentials)")
+    ap.add_argument("--state-dir", default=os.environ.get("STATE_DIRECTORY"), help="where the PIN lockout is kept")
+    ap.add_argument("--verbose", action="store_true", help="also log each latency sample")
+    ap.add_argument("--set-pin", action="store_true", help="set the Admin tab PIN (root, hidden prompt), then exit")
+    ap.add_argument("--setup-admin", action="store_true",
+                    help="create the gateway account panel-admin (root, hidden prompts), then exit")
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(levelname)s %(message)s")
+    if a.verbose:
+        log.setLevel(logging.DEBUG)
+
+    if a.set_pin or a.setup_admin:
+        if os.name != "nt" and os.geteuid() != 0:
+            sys.exit("run with sudo")
+        if not sys.stdin.isatty():
+            sys.exit("needs a terminal (ssh -t)")
+        if not os.path.isdir(panel_admin.ETC_DIR):
+            sys.exit(f"{panel_admin.ETC_DIR} is missing (tools/setup-pi-brain.sh creates it)")
+        try:
+            if a.set_pin:
+                sys.exit(panel_admin.set_pin())
+            gateway = a.gateway or "http://127.0.0.1:8000"
+            sys.exit(panel_admin.setup_admin(lambda u, pw: GatewayBackend(gateway, u, pw), down=(GatewayDown,)))
+        except (KeyboardInterrupt, EOFError):
+            sys.exit("\ncancelled, nothing written")
 
     if a.fake:
         be = FakeBackend()
@@ -718,15 +1040,34 @@ def main(argv=None):
             raise OSError("no Uno found; pass --port")
         chosen["port"] = name
         kwargs = {} if os.name == "nt" else {"exclusive": True}          # a second reader would corrupt both
-        return serial.Serial(name, a.baud, timeout=0.2, write_timeout=2.0, **kwargs)
+        return serial.Serial(name, a.baud, timeout=SERIAL_TIMEOUT_S, write_timeout=2.0, **kwargs)
 
     def alive():
         return os.name == "nt" or os.path.exists(chosen["port"])
 
+    events = None
+    if not a.fake and not a.no_ws:
+        events = panel_ws.EventStream(be.base, be.ws_ticket, down=(GatewayDown,))
+    bridge = Bridge(be, events=events, admin=None if a.fake else make_admin(a.gateway, a.admin_dir, a.state_dir))
     try:
-        serve(open_port, Bridge(be), alive=alive)
+        serve(open_port, bridge, alive=alive)
     except KeyboardInterrupt:
         pass
+    finally:
+        if events is not None:
+            events.close()
+
+
+def make_admin(gateway, directory, state_dir, clock=time.monotonic, **kwargs):
+    """The Admin tab. Without both files it only says `Not set up`."""
+    read_hash = panel_admin.read_file(directory, panel_admin.PIN_FILE)
+    read_password = panel_admin.read_file(directory, panel_admin.PASSWORD_FILE)
+    backend = None
+    if directory and os.path.isfile(os.path.join(directory, panel_admin.PASSWORD_FILE)):
+        backend = GatewayBackend(gateway, panel_admin.ADMIN_USER, read_password, clock=clock, **kwargs)
+    state = os.path.join(state_dir, "lockout.json") if state_dir else None
+    return panel_admin.AdminUI(backend, read_hash, panel_admin.Lockout(state, clock), clock=clock,
+                               down=(GatewayDown,), refused=(LoginBlocked,))
 
 
 if __name__ == "__main__":
