@@ -163,17 +163,48 @@ device, provisioning, Wi-Fi. Locks are approved in the dashboard too.
 
 ## Rollback
 
-Sketch first (only if you want v1.3 back; the v2 bridge also serves v1.3):
+### Sketch: re-upload v1.3
+
+Only if you want v1.3 back (the v2 bridge also serves it). Do this **before** rolling the bridge back, so the journal
+check below works.
+
+The v1.3 sketch is `tools/panel/firmware/tft_panel/tft_panel.ino` at commit
+`5c40882567520b0caebde47fe2bb544b07bc7c31`, the only version of the file before v2. The file calls itself `v1`, not
+`v1.3`; that it is exactly what was flashed has not been checked against the Uno.
 
 ```powershell
-git archive --format=zip -o "$env:TEMP\panel-v13.zip" 2c6ee4d tools/panel/firmware/tft_panel
+git archive --format=zip -o "$env:TEMP\panel-v13.zip" 5c40882567520b0caebde47fe2bb544b07bc7c31 tools/panel/firmware/tft_panel
 ```
 
 ```powershell
-Expand-Archive -Force "$env:TEMP\panel-v13.zip" "$env:TEMP\panel-v13"; explorer "$env:TEMP\panel-v13\tools\panel\firmware\tft_panel"
+Expand-Archive -Force "$env:TEMP\panel-v13.zip" "$env:TEMP\panel-v13"; explorer "$env:TEMP\panel-v13	ools\panelirmware	ft_panel"
 ```
 
-Upload that `.ino` as in step 3 (it also needs the Adafruit TouchScreen library).
+Move the Uno to the PC and upload that `.ino` as in step 3. It also needs the **Adafruit TouchScreen** library.
+Expected `Done uploading`. Plug the Uno back into the brain.
+
+Check, in this order:
+
+1. The start screen says `panel v1`.
+2. The journal shows the old sketch talking:
+
+```powershell
+ssh -t $brain 'sudo journalctl -u edge-panel --since "-3 min" --no-pager | grep HELLO | tail -n 1'
+```
+
+Expected `<- 'HELLO panel1 v1'`.
+
+3. **Tiles show:** the link dot is green and the Bedroom and Living room devices appear within about 30 s `[est]`, with
+   their real states, not all `OFFLINE`. Scenes lists the scenes. There is no Admin tab.
+4. **Touch registers:** on System, press **Touch test** and touch the four corners and the middle: a dot appears under
+   the finger each time. Leave with **EXIT**. If the dots are off, press **Calibrate** (the stored calibration should
+   still fit).
+5. Tap a light on Home: it switches, the tile follows and the panel shows `Done`. Tap again to put it back.
+
+If touch does nothing, check that the upload really finished and that the TouchScreen library was found, then repeat
+the upload.
+
+### Bridge and secrets
 
 Then the bridge, from the backup of step 0:
 
