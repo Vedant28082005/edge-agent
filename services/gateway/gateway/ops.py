@@ -84,17 +84,18 @@ class Ops:
             return all(mine) if mine else None
         return {"vision": loaded(False), "speech": loaded(True), "disk": _int(b.get("disk_used_pct"), 0, 100)}
 
-    # ---- the agent: `llm` and `db` of GET /v1/health
+    # ---- the agent: `llm_check` and `db` of GET /v1/health (agent-internal.yaml 1.4.0)
     async def agent(self) -> tuple[dict, dict]:
         b = await _call(self.ctx.agent, "/v1/health") or {}
-        llm, db = b.get("llm"), b.get("db")
-        if isinstance(llm, dict):
-            out_llm = {"ok": _bool(llm.get("ok")), "latency_ms": _number(llm.get("latency_ms"))}
-        else:                           # agent-internal 1.3.0: a word, no latency
-            out_llm = {"ok": {"up": True, "mock": True, "down": False}.get(llm) if isinstance(llm, str) else None,
-                       "latency_ms": None}
+        check, db = b.get("llm_check"), b.get("db")
+        if isinstance(check, dict) and _int(check.get("checked_at"), 1_000_000_000) is not None:
+            llm = {"ok": _bool(check.get("ok")), "latency_ms": _number(check.get("latency_ms"))}
+        else:                           # an older agent, or no check finished yet: the word is all there is
+            word = b.get("llm")
+            llm = {"ok": {"up": True, "mock": True, "down": False}.get(word) if isinstance(word, str) else None,
+                   "latency_ms": None}
         db = db if isinstance(db, dict) else {}
-        return out_llm, {"bytes": _int(db.get("bytes")), "wal_bytes": _int(db.get("wal_bytes"))}
+        return llm, {"bytes": _int(db.get("bytes")), "wal_bytes": _int(db.get("wal_bytes"))}
 
     @staticmethod
     def nodes(listing) -> dict:

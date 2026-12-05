@@ -77,7 +77,7 @@ function devices(n: SystemHealthAdmin["nodes"]): Row {
 
 export function rows(a: SystemHealthAdmin): Row[] {
   const llm = working("Chat assistant", a.llm.ok);
-  if (a.llm.latency_ms !== null) llm.note = `Answers a check in ${Math.round(a.llm.latency_ms)} ms`;
+  if (a.llm.latency_ms !== null) llm.note = `Its health check took ${Math.round(a.llm.latency_ms)} ms`;
   return [
     { label: "Automations", tone: a.automations.enabled ? "ok" : "risk", value: a.automations.enabled ? "Switched on" : "Switched off" },
     llm,

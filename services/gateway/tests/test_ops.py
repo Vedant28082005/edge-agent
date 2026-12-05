@@ -70,12 +70,15 @@ def test_admin_gets_every_field(ops_gw):
     assert a["backup"] == {"last_ok_ts": now - 7200, "age_hours": 2.0}
     assert a["vision"] == {"ok": True} and a["speech"] == {"ok": False}
     assert a["automations"] == {"enabled": True}
+    assert a["llm"] == {"ok": True, "latency_ms": 3} and a["db"] == {"bytes": 1048576, "wal_bytes": 4096}
     assert a["nodes"] == {"total": 1, "online": 1, "stale": []}           # the mock hub's one node
     assert any(u.endswith("/health?disk=1") for u in seen)
 
 
 def test_unknown_values_are_null_not_guesses(ops_gw):
     vision(ops_gw, None)
+    ops_gw.ctx.agent = JsonClient("agent", "http://agent", 1.0, None,          # an agent before 1.4.0
+                                  httpx.MockTransport(lambda r: httpx.Response(200, json={"ok": True})))
     a = health(ops_gw)["admin"]
     assert a["disk"] == {"brain_pct": None, "vlmpi_pct": None}
     assert a["backup"] == {"last_ok_ts": None, "age_hours": None}
@@ -96,13 +99,21 @@ def test_a_bad_percentage_reads_as_unknown(ops_gw, pct):
     assert Ops(ops_gw.ctx).brain_pct() is None
 
 
+_NO_DB = {"bytes": None, "wal_bytes": None}
+_CHECK = {"ok": True, "latency_ms": 12, "checked_at": 1_700_000_000}
+_DB = {"bytes": 4096, "wal_bytes": 0, "rows_traces": 7, "rows_messages": 9}
+
+
 @pytest.mark.parametrize("agent,llm,db", [
-    ({"ok": True, "llm": "up"}, {"ok": True, "latency_ms": None}, {"bytes": None, "wal_bytes": None}),
-    ({"ok": True, "llm": "down"}, {"ok": False, "latency_ms": None}, {"bytes": None, "wal_bytes": None}),
-    ({"ok": True, "llm": {"ok": True, "latency_ms": 812.5}, "db": {"bytes": 4096, "wal_bytes": 0}},
-     {"ok": True, "latency_ms": 812.5}, {"bytes": 4096, "wal_bytes": 0}),
-    ({"ok": True, "llm": {"ok": "yes", "latency_ms": -1}, "db": {"bytes": "4096"}},
-     {"ok": None, "latency_ms": None}, {"bytes": None, "wal_bytes": None}),
+    ({"ok": True, "llm": "up"}, {"ok": True, "latency_ms": None}, _NO_DB),                         # an agent before 1.4.0
+    ({"ok": True, "llm": "down"}, {"ok": False, "latency_ms": None}, _NO_DB),
+    ({"ok": True, "llm": "up", "llm_check": _CHECK, "db": _DB}, {"ok": True, "latency_ms": 12}, {"bytes": 4096, "wal_bytes": 0}),
+    ({"ok": True, "llm": "up", "llm_check": {**_CHECK, "ok": False, "latency_ms": None}},          # the check is believed
+     {"ok": False, "latency_ms": None}, _NO_DB),
+    ({"ok": True, "llm": "up", "llm_check": {"ok": False, "latency_ms": None, "checked_at": None}},  # not checked yet
+     {"ok": True, "latency_ms": None}, _NO_DB),
+    ({"ok": True, "llm_check": {"ok": "yes", "latency_ms": -1, "checked_at": 1_700_000_000}, "db": {"bytes": "4096"}},
+     {"ok": None, "latency_ms": None}, _NO_DB),
 ])
 def test_llm_and_db_come_from_the_agent_health(ops_gw, agent, llm, db):
     ops_gw.ctx.agent = JsonClient("agent", "http://agent", 1.0, None, httpx.MockTransport(lambda r: httpx.Response(200, json=agent)))

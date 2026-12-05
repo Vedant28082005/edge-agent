@@ -1804,7 +1804,7 @@ components:
           type: object
           additionalProperties: false
           required: [ok, latency_ms]
-          description: "From the agent's `GET /v1/health`"
+          description: "From the agent's `GET /v1/health`: `llm_check` (agent-internal 1.4.0), else the `llm` word with no latency. `latency_ms` is the time of llama-server's health check, not of an answer"
           properties:
             ok: {type: [boolean, 'null']}
             latency_ms: {type: [number, 'null'], minimum: 0}

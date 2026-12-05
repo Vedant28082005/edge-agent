@@ -326,7 +326,9 @@ class FakeAgent:
 
         @app.get("/v1/health")
         async def health():
-            return {"ok": True, "llm": "mock", "hub": "mock"}
+            return {"ok": True, "llm": "mock", "hub": "mock",                      # agent-internal 1.4.0
+                    "llm_check": {"ok": True, "latency_ms": 3, "checked_at": 1_700_000_000},
+                    "db": {"bytes": 1048576, "wal_bytes": 4096, "rows_traces": 12, "rows_messages": 24}}
 
         @app.post("/v1/chat")
         async def chat(request: Request):

@@ -1513,7 +1513,7 @@ export interface components {
         };
         /** @description 3.1.0, role admin only. */
         SystemHealthAdmin: {
-            /** @description From the agent's `GET /v1/health` */
+            /** @description From the agent's `GET /v1/health`: `llm_check` (agent-internal 1.4.0), else the `llm` word with no latency. `latency_ms` is the time of llama-server's health check, not of an answer */
             llm: {
                 ok: boolean | null;
                 latency_ms: number | null;
