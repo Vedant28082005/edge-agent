@@ -14,6 +14,10 @@ Group=edge-panel
 SupplementaryGroups=dialout
 # The file is root:root 0600. systemd hands this service a private read-only copy; the path, never the password, is in argv.
 LoadCredential=panel.password:/etc/edge-agent/secrets/panel.password
+# Admin tab: `panel_bridge.py --set-pin` / `--setup-admin` add edge-panel.service.d/50-admin.conf with two more
+# LoadCredential lines. Only the PIN lockout counter is written, to /var/lib/edge-panel.
+StateDirectory=edge-panel
+StateDirectoryMode=0700
 ExecStart=/usr/bin/python3 -I /usr/local/lib/edge-panel/panel_bridge.py --port /dev/edge-panel --gateway http://127.0.0.1:8000 --user panel --password-file ${CREDENTIALS_DIRECTORY}/panel.password
 Environment=PYTHONUNBUFFERED=1
 Restart=always

@@ -1,0 +1,4 @@
+{
+  "ok": true,
+  "llm_check": {"ok": true, "latency_ms": 4}
+}

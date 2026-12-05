@@ -1,0 +1,3 @@
+# Panel tests only (repo-local .venv). The brain needs nothing from here: apt install python3-serial.
+pytest==9.2.0
+websockets==17.4

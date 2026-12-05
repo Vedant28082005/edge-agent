@@ -1,0 +1,7 @@
+{
+  "ok": false,
+  "llm": "down",
+  "hub": "up",
+  "llm_check": {"ok": false, "latency_ms": null, "checked_at": null},
+  "db": {"bytes": null, "wal_bytes": null, "rows_traces": null, "rows_messages": null}
+}

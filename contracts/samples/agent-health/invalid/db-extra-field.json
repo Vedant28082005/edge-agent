@@ -1,0 +1,7 @@
+{
+  "ok": true,
+  "llm": "up",
+  "hub": "up",
+  "llm_check": {"ok": true, "latency_ms": 4, "checked_at": 1780000000},
+  "db": {"bytes": 1081344, "wal_bytes": 4128272, "rows_traces": 540, "rows_messages": 1080, "path": "x"}
+}

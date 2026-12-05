@@ -19,8 +19,9 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $files = @(
-    'tools\panel\panel_bridge.py', 'tools\panel\system\install.sh', 'tools\panel\system\set-password.sh',
-    'tools\panel\system\install-udev.sh', 'deploy\systemd\edge-panel.service', 'deploy\udev\99-edge-panel.rules'
+    'tools\panel\panel_bridge.py', 'tools\panel\panel_ws.py', 'tools\panel\panel_admin.py',
+    'tools\panel\system\install.sh', 'tools\panel\system\set-password.sh', 'tools\panel\system\install-udev.sh',
+    'deploy\systemd\edge-panel.service', 'deploy\udev\99-edge-panel.rules'
 ) | ForEach-Object { Join-Path $root $_ }
 
 function Invoke-Native([string]$exe, [string[]]$arguments) {
@@ -42,6 +43,11 @@ if (-not $VerifyOnly) {
     $python = Join-Path $root '.venv\Scripts\python.exe'
     if (Test-Path $python) {
         $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        & $python -c 'import pytest, websockets'
+        if ($LASTEXITCODE -ne 0) {
+            $ErrorActionPreference = $prev
+            throw 'test packages missing: .venv\Scripts\python.exe -m pip install -r tools\panel\requirements-dev.txt'
+        }
         & $python -m pytest (Join-Path $root 'tools\panel\tests') -q -p no:cacheprovider
         $code = $LASTEXITCODE; $ErrorActionPreference = $prev
         if ($code -ne 0) { throw "the panel tests failed (exit $code)" }
@@ -71,8 +77,9 @@ function Test-Sums([string]$command, [string[]]$local, [string]$what) {
 }
 
 if ($VerifyOnly) {
-    $installed = @($files | Where-Object { $_ -match '(panel_bridge\.py|edge-panel\.service)$' })
-    $out = @(Test-Sums ('sha256sum /usr/local/lib/edge-panel/panel_bridge.py /etc/systemd/system/edge-panel.service; ' +
+    $installed = @($files | Where-Object { $_ -match '(panel_(bridge|ws|admin)\.py|edge-panel\.service)$' })
+    $out = @(Test-Sums ('cd /usr/local/lib/edge-panel && sha256sum panel_bridge.py panel_ws.py panel_admin.py ' +
+                        '/etc/systemd/system/edge-panel.service; ' +
                         'systemctl is-active edge-panel; true') $installed 'installed')
     if ($DryRun) { return }
     if ($out -notcontains 'active') { throw "edge-panel is not active (systemctl says '$($out[-1])')" }

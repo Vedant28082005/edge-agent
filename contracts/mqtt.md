@@ -102,6 +102,8 @@ TLS certificate dates are checked against the board's clock, and a board without
 
 ## Contract changelog
 
+- **`agent-internal.yaml` 1.4.0** (additive): `GET /v1/health` also returns `llm_check {ok, latency_ms, checked_at}` and `db {bytes, wal_bytes, rows_traces, rows_messages}`. `ok`, `llm` and `hub` are unchanged. Samples in `samples/agent-health/`.
+
 - **v7**: the node-to-agent event topic tree and its payload schema were removed (nothing published or consumed it).
 
 - **S0h** (announce stays schema 2; `mqtt.md` changelog only, `gateway.yaml` 2.11.0, `agent-internal.yaml` 1.3.0, `device-hub-internal.yaml` 1.4.0, `mcp-tools.md` v7, `agent-events.md` v8). All additive, nothing removed or renamed:

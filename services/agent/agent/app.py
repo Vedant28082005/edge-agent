@@ -1,4 +1,4 @@
-"""The agent's HTTP API, exactly per contracts/openapi/agent-internal.yaml (1.3.0): loopback only, ONE caller (the
+"""The agent's HTTP API, exactly per contracts/openapi/agent-internal.yaml (1.4.0): loopback only, ONE caller (the
 gateway), authentication mandatory on every operation including /v1/health (auth.py).
 
   POST /v1/chat                       SSE turn (role from the authenticated gateway; inline images; no audio/refs)
@@ -6,7 +6,7 @@ gateway), authentication mandatory on every operation including /v1/health (auth
   GET  /v1/events                     agent-originated events for the gateway, Last-Event-ID replay, `reset`
   GET  /v1/memory?user_id=            one user's memories
   PUT|DELETE /v1/memory/{memory_id}   edit / delete one memory, only if it belongs to user_id (else 404)
-  GET  /v1/health                     {ok, llm, hub}
+  GET  /v1/health                     {ok, llm, hub, llm_check, db}
 Extras, also authenticated and loopback-only (not part of the contract, for S10 and operators): GET /v1/stats,
 GET|POST /v1/runtime {"constrained"|"fast_path"|"router"|"prefix_cache": bool}.
 

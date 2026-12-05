@@ -253,7 +253,7 @@ async def test_health_is_not_ok_while_the_registry_never_loaded(tmp_path):
         agent.stream = None
         await agent.start()
         h = await agent.health()                                     # the hub answers now, but we hold no devices yet
-        assert h == {"ok": False, "llm": "up" if h["llm"] == "up" else "mock", "hub": "down"}, h
+        assert {k: h[k] for k in ("ok", "llm", "hub")} == {"ok": False, "llm": "mock", "hub": "down"}, h
     finally:
         await e.close()
 
