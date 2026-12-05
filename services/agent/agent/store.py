@@ -8,6 +8,7 @@ No token, secret or `_meta` ever reaches this module (callers pass validated too
 from __future__ import annotations
 
 import json
+import os
 import secrets
 import sqlite3
 import threading
@@ -39,6 +40,7 @@ CREATE INDEX IF NOT EXISTS memories_user ON memories(user_id, updated_at);
 
 class Store:
     def __init__(self, path: str = ":memory:", guest_cache: int = 64, trace_cap: int = 5000) -> None:
+        self.path = path
         self.trace_cap = max(1, trace_cap)               # turn_traces retention: newest N rows, independent of action_log
         self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self._db.row_factory = sqlite3.Row
@@ -208,6 +210,24 @@ class Store:
         else:
             rows = self._q("SELECT * FROM turn_traces WHERE user_id=? ORDER BY id DESC LIMIT ?", (user_id, limit))
         return [{**dict(r), "detail": json.loads(r["detail"])} for r in rows]
+
+    # ------------------------------------------------------------------------------------------ size (/v1/health)
+    def facts(self) -> dict:
+        """Size of the database for /v1/health. Never raises: what cannot be read is None (bytes also for an in-memory one)."""
+        out: dict = {"bytes": None, "wal_bytes": None, "rows_traces": None, "rows_messages": None}
+        if self.path != ":memory:":
+            try:
+                out["bytes"] = os.path.getsize(self.path)
+                wal = self.path + "-wal"
+                out["wal_bytes"] = os.path.getsize(wal) if os.path.exists(wal) else 0
+            except OSError:
+                pass
+        for key, table in (("rows_traces", "turn_traces"), ("rows_messages", "messages")):
+            try:
+                out[key] = self._q(f"SELECT COUNT(*) AS n FROM {table}")[0]["n"]
+            except sqlite3.Error:
+                pass
+        return out
 
     # ------------------------------------------------------------------------------------------ retention
     def prune_batch(self, *, cutoff: float, max_messages: int, max_traces: int, batch: int) -> dict[str, int]:

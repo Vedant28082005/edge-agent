@@ -117,6 +117,8 @@ batches of 200 rows, only while no chat turn is running. On a database at both c
 "retention": {"enabled": true, "days": 30, "max_messages": 20000, "max_traces": 5000, "batch": 200, "interval_s": 3600}
 ```
 
+* `GET /v1/health` (1.4.0) reports `db {bytes, wal_bytes, rows_traces, rows_messages}` and `llm_check {ok, latency_ms,
+  checked_at}` (llama-server's `/health`, checked every 15 s in the background). `llm`, `hub` and `ok` are unchanged.
 * The file does not shrink after a prune; SQLite reuses the freed pages. There is no automatic `VACUUM`.
 * `action_log` (the audit trail), `memories` and `rules` are never pruned, so `action_log` still grows without limit.
 * An agent image older than this rejects the `retention` key: remove the block before rolling back.

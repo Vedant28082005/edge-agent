@@ -42,6 +42,7 @@ log = logging.getLogger("agent")
 RETRY_BASE_S, RETRY_MAX_S = 1.0, 30.0      # backoff for the hub registry and the prefix warm-up (neither ever gives up)
 PRUNE_FIRST_DELAY_S = 300.0                # after start: lets the clock sync (a Pi has no battery clock by default)
 PRUNE_PAUSE_S, PRUNE_BUSY_WAIT_S = 0.1, 2.0     # between batches; while a chat turn is running
+LLM_CHECK_S = 15.0                         # how old /v1/health `llm_check` may get
 SCOPE_MEMORY_S = 1800.0      # how long a user's last chat scope may serve an approved Retry the agent never saw
 
 
@@ -55,6 +56,9 @@ class Agent:
         self.retention = retention_settings(cfg.retention)
         self.store = store or Store(cfg.db_path, trace_cap=self.retention["max_traces"])
         self._prune_task: asyncio.Task | None = None
+        self.llm_check: dict = {"ok": False, "latency_ms": None, "checked_at": None}
+        self.llm_check_interval_s = LLM_CHECK_S
+        self._llm_check_task: asyncio.Task | None = None
         self.prune_first_delay_s, self.prune_pause_s, self.prune_busy_wait_s = PRUNE_FIRST_DELAY_S, PRUNE_PAUSE_S, PRUNE_BUSY_WAIT_S
         self._bg: set[asyncio.Task] = set()
         self.mock = False
@@ -198,6 +202,7 @@ class Agent:
         if self.stream:
             self.stream.start()
         self._start_pruning()
+        self._start_llm_check()
         if self.node_clients and self._health_task is None:
             self._health_task = asyncio.get_running_loop().create_task(
                 health_poll_loop(self.node_clients, self.sched.router.avail))
@@ -266,7 +271,7 @@ class Agent:
             delay = min(self.retry_max_s, delay * 2)
 
     async def stop(self) -> None:
-        for t in (self._connect_task, self._warm_task, self._prune_task):
+        for t in (self._connect_task, self._warm_task, self._prune_task, self._llm_check_task):
             if t is not None and not t.done():
                 t.cancel()
                 await asyncio.wait({t}, timeout=1.0)
@@ -398,6 +403,26 @@ class Agent:
             log.exception("approved action failed")
 
     # ------------------------------------------------------------------------------------------ health
+    def _start_llm_check(self) -> None:
+        self._llm_check_task = asyncio.get_running_loop().create_task(self._llm_check_loop())   # not in _bg: it never ends
+
+    async def _llm_check_loop(self) -> None:
+        while True:
+            await self.check_llm_once()
+            await asyncio.sleep(self.llm_check_interval_s)
+
+    async def check_llm_once(self) -> None:
+        """llama-server's own GET /health (no generation, 2 s timeout). The result is what `llm_check` reports until the next one."""
+        mock = getattr(self.llm, "mock", False)
+        t0 = time.perf_counter()      # monotonic() steps by 15 ms on Windows
+        try:
+            ok = True if mock else bool(await self.llm.health())
+        except Exception:
+            log.warning("llm health check failed", exc_info=True)
+            ok = False
+        latency = int((time.perf_counter() - t0) * 1000) if ok and not mock else None
+        self.llm_check = {"ok": ok, "latency_ms": latency, "checked_at": int(time.time())}
+
     async def health(self) -> dict:
         llm = "mock" if getattr(self.llm, "mock", False) else ("up" if await self.llm.health() else "down")
         if self.mock:
@@ -408,7 +433,8 @@ class Agent:
                 hub = "up" if self._registry_loaded else "down"      # reachable is not enough: we must hold its devices
             except Exception:
                 hub = "down"
-        return {"ok": llm in ("up", "mock") and hub in ("up", "mock"), "llm": llm, "hub": hub}
+        return {"ok": llm in ("up", "mock") and hub in ("up", "mock"), "llm": llm, "hub": hub,
+                "llm_check": dict(self.llm_check), "db": self.store.facts()}
 
     async def _run_rule_action(self, action: dict, trigger_ref: str, reason: str, name: str = ""):
         """Rules engine hook: a rule's action runs through the same executor, with a non-user trigger."""

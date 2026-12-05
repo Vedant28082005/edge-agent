@@ -360,6 +360,7 @@ for name, body, want_ok in [("chat with role", {"user_id": "u1", "role": "guest"
     print(("ok   " if ok else "FAIL ") + f"agent-internal {name}")
 
 run_component_suite("agent-chat-request", "ChatRequest", agent_api["components"])
+run_component_suite("agent-health", "Health", agent_api["components"])
 
 # --- canonical action hash vectors -------------------------------------------------
 import copy
