@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { NotificationLevel } from "./api/types";
+import { when } from "./format";
 import { IconBell } from "./icons";
 import { useLive } from "./live";
 
@@ -47,7 +48,7 @@ export function NotificationBell() {
                 <li key={n.notification_id} className={n.read ? "" : "unread"}>
                   <span className={`badge ${LEVEL_TONE[lvl]}`}>{LEVEL_LABEL[lvl]}</span>
                   <span className="notif-text">{n.text}</span>
-                  <time className="muted small">{new Date(n.ts * 1000).toLocaleString()}</time>
+                  <time className="muted small">{when(n.ts * 1000)}</time>
                 </li>
               );
             })}

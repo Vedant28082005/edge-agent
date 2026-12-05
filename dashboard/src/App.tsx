@@ -1,7 +1,8 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { logout, refreshSession, session } from "./api/client";
 import { PendingConfirmations } from "./Confirmation";
-import { LiveProvider } from "./live";
+import { LiveProvider, useLive } from "./live";
+import { useTheme, type Theme } from "./theme";
 import { NotificationBell } from "./Notifications";
 import { Activity } from "./views/Activity";
 import { Admin } from "./views/Admin";
@@ -15,18 +16,6 @@ import { Devices } from "./views/Devices";
 
 type Tab = "devices" | "chat" | "automations" | "activity" | "admin" | "system";
 
-function useTheme() {
-  const [theme, setTheme] = useState<"light" | "dark" | "auto">(() => {
-    try { return (localStorage.getItem("edge.theme") as "light" | "dark") ?? "auto"; } catch { return "auto"; }
-  });
-  useEffect(() => {
-    const root = document.documentElement;
-    if (theme === "auto") root.removeAttribute("data-theme"); else root.setAttribute("data-theme", theme);
-    try { if (theme === "auto") localStorage.removeItem("edge.theme"); else localStorage.setItem("edge.theme", theme); } catch { /* storage unavailable */ }
-  }, [theme]);
-  return [theme, () => setTheme((t) => (t === "auto" ? "dark" : t === "dark" ? "light" : "auto"))] as const;
-}
-
 const NAV: Record<Tab, { label: string; icon: () => React.JSX.Element }> = {
   devices: { label: "Devices", icon: IconDevices },
   chat: { label: "Chat", icon: IconChat },
@@ -37,13 +26,21 @@ const NAV: Record<Tab, { label: string; icon: () => React.JSX.Element }> = {
 };
 const TITLES: Record<Tab, string> = { devices: "Devices", chat: "Chat", automations: "Automations", activity: "Activity", admin: "Admin", system: "System" };
 
-function Shell() {
+// Silent while the live connection works. It only speaks when it is lost.
+function ConnectionIndicator() {
+  const { ws } = useLive();
+  if (ws !== "reconnecting" && ws !== "closed") return null;
+  return <p className="connection" role="status"><span className="dot" aria-hidden="true" />Reconnecting... <span className="muted">Showing the last known state.</span></p>;
+}
+
+const THEME_ICON = { dark: IconMoon, light: IconSun, system: IconAuto };
+
+function Shell({ theme, cycle }: { theme: Theme; cycle: () => void }) {
   const [tab, setTab] = useState<Tab>("devices");
-  const [theme, cycle] = useTheme();
   const canAutomate = session.role !== "guest"; // guests get 403 on every automation route: no tab, no bell
   const isAdmin = session.role === "admin"; // cosmetic only: the API enforces roles and we render only what it returns
   useEffect(() => { document.title = `${TITLES[tab]} · Edge Home`; }, [tab]);
-  const ThemeIcon = theme === "dark" ? IconMoon : theme === "light" ? IconSun : IconAuto;
+  const ThemeIcon = THEME_ICON[theme];
   return (
     <SystemProvider enabled={isAdmin}>
     <div className="shell">
@@ -59,12 +56,13 @@ function Shell() {
         </nav>
         <div className="side-actions">
           {canAutomate && <NotificationBell />}
-          <button className="ghost icon-btn" onClick={cycle} aria-label="Toggle theme" title={`Theme: ${theme}`}><ThemeIcon /></button>
+          <button className="ghost icon-btn" onClick={cycle} aria-label={`Theme: ${theme}`} title={`Theme: ${theme}`}><ThemeIcon /></button>
           <button className="ghost icon-btn" onClick={logout} aria-label="Log out" title="Log out"><IconLogout /></button>
         </div>
       </aside>
       <PendingConfirmations />
       <main className={`content${tab === "chat" ? " is-chat" : ""}`}>
+        <ConnectionIndicator />
         {isAdmin && <SystemBanner />}
         {tab === "devices" && <Devices />}
         {tab === "chat" && <Chat />}
@@ -79,6 +77,7 @@ function Shell() {
 }
 
 export default function App() {
+  const [theme, cycle] = useTheme(); // here so the sign-in pages follow the choice too
   const authed = useSyncExternalStore(session.subscribe, () => session.authed);
   const [booting, setBooting] = useState(session.hasRefresh());
   const [setup, setSetup] = useState(false);
@@ -90,5 +89,5 @@ export default function App() {
 
   if (booting) return <p className="muted center">Loading…</p>;
   if (!authed) return setup ? <Setup onBack={() => setSetup(false)} /> : <Login onSetup={() => setSetup(true)} />;
-  return <LiveProvider onClosed={() => { /* socket gave up: session is gone, state flips via session.subscribe */ }}><ToastProvider><Shell /></ToastProvider></LiveProvider>;
+  return <LiveProvider onClosed={() => { /* socket gave up: session is gone, state flips via session.subscribe */ }}><ToastProvider><Shell theme={theme} cycle={cycle} /></ToastProvider></LiveProvider>;
 }

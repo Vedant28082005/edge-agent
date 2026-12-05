@@ -105,7 +105,7 @@ describe("automations", () => {
     await user.click(screen.getByRole("button", { name: "Automations" }));
     await user.click(await screen.findByRole("button", { name: "New rule" }));
     await user.type(screen.getByLabelText("Name"), "Hall warm");
-    await user.selectOptions(screen.getByLabelText("Trigger device"), "Hall sensor (hall)");
+    await user.selectOptions(screen.getByLabelText("Trigger device"), "Hall sensor (Hall)");
     await user.type(screen.getByLabelText("To value"), "30");
     await user.type(screen.getByLabelText("Notification text"), "Hall is hot");
     await user.click(screen.getByRole("button", { name: "Save rule" }));

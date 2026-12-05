@@ -2,7 +2,9 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import { api } from "../api/client";
 import type { SystemHealth, SystemHealthAdmin } from "../api/types";
+import { when } from "../format";
 import { useLive } from "../live";
+import { Status, type Tone } from "../ui";
 
 const REFRESH_MS = 60_000;
 export const DISK_WARN = 80, DISK_CRITICAL = 90; // the gateway's disk warnings use the same limits
@@ -47,7 +49,6 @@ export function SystemBanner() {
   );
 }
 
-type Tone = "ok" | "warn" | "risk" | "off";
 type Row = { label: string; tone: Tone; value: string; note?: string };
 
 const working = (label: string, ok: boolean | null): Row =>
@@ -65,7 +66,7 @@ function backup(b: SystemHealthAdmin["backup"]): Row {
   if (b.last_ok_ts === null || b.age_hours === null) return { label, tone: "warn", value: "None recorded" };
   const h = b.age_hours;
   const value = h < 1 ? "Less than an hour ago" : h < 48 ? `${Math.round(h)} hours ago` : `${Math.floor(h / 24)} days ago`;
-  return { label, tone: h <= 26 ? "ok" : h <= 50 ? "warn" : "risk", value, note: new Date(b.last_ok_ts * 1000).toLocaleString() };
+  return { label, tone: h <= 26 ? "ok" : h <= 50 ? "warn" : "risk", value, note: when(b.last_ok_ts * 1000) };
 }
 
 function devices(n: SystemHealthAdmin["nodes"]): Row {
@@ -98,11 +99,11 @@ const TONE_WORD: Record<Tone, string> = { ok: "Good", warn: "Check", risk: "Prob
 
 function Line({ label, tone, value, note }: Row) {
   return (
-    <li className="card" aria-label={label}>
+    <li className={`card system-${tone}`} aria-label={label}>
       <header>
         <h3>{label}</h3>
         <span className="spacer" />
-        <span className={`badge ${tone}`}>{TONE_WORD[tone]}</span>
+        <Status tone={tone} word={TONE_WORD[tone]} />
       </header>
       <p>{value}</p>
       {note && <p className="muted small">{note}</p>}

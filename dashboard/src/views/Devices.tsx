@@ -1,25 +1,28 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { api, session } from "../api/client";
 import type { ConfirmationRequired } from "../api/events";
 import type { Capability, Endpoint, SetResult } from "../api/types";
 import { explain } from "../errors";
+import { capLabel, formatValue, roomLabel, roomSummary, sentence, type Value } from "../format";
+import { IconCover, IconFan, IconLight, IconLock, IconOutlet, IconSensor, IconThermostat, IconUnlock } from "../icons";
 import { settleKey, useLive, type Settle } from "../live";
 import { useToast } from "../toast";
+import { CommandState, NotResponding, Switch } from "../ui";
+import { Scenes } from "./Scenes";
 
-type Value = boolean | number | string;
-
-const CAP_NAMES: Record<string, string> = { power: "Power", brightness: "Brightness", speed: "Fan speed", position: "Position", target: "Target temperature", mode: "Mode", temperature: "Temperature", humidity: "Humidity", lock: "Lock", color_temp: "Colour temperature" };
-export const capLabel = (id: string) => CAP_NAMES[id] ?? (id.charAt(0).toUpperCase() + id.slice(1).replace(/_/g, " "));
-const TYPE_ICON: Record<string, string> = { light: "💡", fan: "🌀", outlet: "🔌", cover: "▤", thermostat: "🌡", sensor: "◉", lock: "🔒" };
+const TYPE_ICON: Record<string, () => React.JSX.Element> = {
+  light: IconLight, fan: IconFan, outlet: IconOutlet, cover: IconCover, thermostat: IconThermostat, sensor: IconSensor, lock: IconLock,
+};
 const TOGGLE_DEBOUNCE_MS = 250;
+const TAP_TYPES = new Set(["light", "fan", "outlet"]);
+const NO_RESPONSE = "Didn't respond.";
+const UNKNOWN = "Unknown";
+// Outcomes that say more than "it did not answer": the approval was refused or used up, or there were too many requests.
+const EXPLAINED = new Set(["expired", "used", "hash_mismatch", "unknown", "confirmation_required", "rate_limited"]);
 
-const PHASE_LABEL = { accepted: "accepted", settling: "settling", settled: "settled", settle_timeout: "settle timeout" } as const;
-
-// While settling, the indicator runs for at most the capability's announced settle_s. If the result message never
-// arrives (lost socket), it stops claiming motion once that time is up.
-// Driven strictly by server events (action_settled / action_settle_timeout) — never shows the target as reached
-// before "settled".
-export function SettleTrail({ s }: { s?: Settle }) {
+// While settling, "Moving…" runs for at most the capability's announced settle_s. If the result message never arrives
+// (lost socket), it stops claiming motion once that time is up. Driven strictly by server events; success is silent.
+export function SettleTrail({ s, cap }: { s?: Settle; cap: Capability }) {
   const last = s?.phases[s.phases.length - 1];
   const deadline = last === "settling" ? s?.deadline : undefined;
   const [lapsed, setLapsed] = useState(false);
@@ -31,66 +34,96 @@ export function SettleTrail({ s }: { s?: Settle }) {
     const t = setTimeout(() => setLapsed(true), left);
     return () => clearTimeout(t);
   }, [deadline]);
-  if (!s || !last) return null;
-  return (
-    <span className={`motion settle-${last}`} role="status" aria-label="motion progress">
-      {s.phases.map((p) => PHASE_LABEL[p]).join(" → ")}
-      {last === "settling" && s.settle_s != null ? (lapsed ? ` (no result after ${s.settle_s}s)` : ` (up to ${s.settle_s}s)`) : ""}
-      {last === "settled" && s.elapsed_ms != null ? ` (${(s.elapsed_ms / 1000).toFixed(1)}s)` : ""}
-      {last === "settle_timeout" ? ` (did not reach target in ${s.settle_s ?? "?"}s, observed ${s.observed == null ? "none" : String(s.observed)})` : ""}
-    </span>
-  );
+  if (!s || (last !== "settling" && last !== "settle_timeout")) return null;
+  const text = last === "settle_timeout"
+    ? `Didn't get there${s.observed == null ? "" : `, stopped at ${formatValue(cap, s.observed, true)}`}`
+    : lapsed ? "No result yet" : "Moving…";
+  return <span className={`motion settle-${last}`} role="status" aria-label="motion progress">{text}</span>;
 }
 
 type Pending = { value: Value; summary: string; action: ConfirmationRequired["action"] };
 
-// Shared send/confirm machinery for any capability set, used by the generic control and by LockCard.
-// The server's own prompt (summary) and the exact action to mint for are the only confirm text shown;
-// the client never writes its own wording and never sees or stores the confirmation handle.
-function useCapabilityAction(ep: Endpoint, cap: Capability) {
+function pendingWords(cap: Capability, value: Value): string {
+  if (cap.id === "lock") return value === "unlocked" ? "Unlocking…" : "Locking…";
+  if (typeof value === "boolean") return value ? "Turning on…" : "Turning off…";
+  return "Setting…";
+}
+
+// Shared send/confirm machinery for any capability. A press shows the wanted value at once; the gateway's answer settles
+// it; a failure rolls it back and offers Retry. The server's own prompt (summary) and the exact action to mint for are
+// the only confirm text shown; the client never writes its own wording and never sees or stores the confirmation handle.
+function useCommand(ep: Endpoint, cap: Capability | undefined) {
   const { noteSettle } = useLive();
   const [err, setErr] = useState<string | null>(null);
-  const [pending, setPending] = useState<Pending | null>(null);
+  const [confirm, setConfirm] = useState<Pending | null>(null);
   const [busy, setBusy] = useState(false);
+  const [queued, setQueued] = useState(false);
+  const [want, setWant] = useState<Value | null>(null);
+  const last = useRef<Value | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const cur = cap ? ep.state?.[cap.id] : undefined;
+  useEffect(() => () => clearTimeout(timer.current), []);
+  useEffect(() => { setWant(null); }, [cur]); // the server state arrived: drop the wanted value
 
   const send = async (value: Value, token?: string): Promise<boolean> => {
+    if (!cap) return false;
     setErr(null);
     setBusy(true);
     try {
       const r = await api<SetResult>("POST", `/devices/${ep.endpoint_id}/set`, { capability: cap.id, value, ...(token ? { confirmation_token: token } : {}) });
-      if (!r.ok) { setErr(explain(r.error ?? "failed")); return false; }
+      if (!r.ok) { setErr(r.error && EXPLAINED.has(r.error) ? explain(r.error) : NO_RESPONSE); return false; }
       noteSettle(ep.endpoint_id, cap.id, "accepted");
       if (r.status === "moving") noteSettle(ep.endpoint_id, cap.id, "settling", cap.settle_s);
       return true;
     } catch (e) {
-      const code = (e as { code?: string }).code;
-      const body = (e as { body?: Partial<ConfirmationRequired> }).body;
-      if (code === "confirmation_required" && body?.summary && body.action) setPending({ value, summary: body.summary, action: body.action });
-      else setErr(explain(e));
+      const { code, status, body } = e as { code?: string; status?: number; body?: Partial<ConfirmationRequired> };
+      if (code === "confirmation_required" && body?.summary && body.action) setConfirm({ value, summary: body.summary, action: body.action });
+      else setErr(status === 502 || status === 504 || code === "endpoint_offline" ? NO_RESPONSE : explain(e));
       return false;
     } finally { setBusy(false); }
   };
 
-  // Direct flow for risk:confirm: the gateway mints the token on POST /confirmations {action}; we only pass it along.
-  const confirmDirect = async () => {
-    if (pending === null) return;
-    setBusy(true); setErr(null);
-    try {
-      const m = await api<{ confirmation_token?: string }>("POST", "/confirmations", { action: pending.action });
-      const v = pending.value;
-      setPending(null);
-      setBusy(false);
-      await send(v, m.confirmation_token);
-    } catch (e) { setErr(explain(e)); setPending(null); } finally { setBusy(false); }
+  const commit = async (value: Value) => {
+    last.current = value;
+    setWant(value);
+    if (!(await send(value))) setWant(null);
+  };
+  // Rapid toggles collapse into one command carrying the last value.
+  const toggle = (value: boolean) => {
+    last.current = value;
+    setWant(value);
+    setErr(null);
+    setQueued(true);
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => { setQueued(false); void commit(value); }, TOGGLE_DEBOUNCE_MS);
   };
 
-  return { send, confirmDirect, cancelPending: () => setPending(null), pending, busy, err, setErr };
-}
+  // Direct flow for risk:confirm: the gateway mints the token on POST /confirmations {action}; we only pass it along.
+  const confirmDirect = async () => {
+    if (confirm === null) return;
+    setBusy(true); setErr(null);
+    try {
+      const m = await api<{ confirmation_token?: string }>("POST", "/confirmations", { action: confirm.action });
+      const v = confirm.value;
+      setConfirm(null);
+      setBusy(false);
+      await send(v, m.confirmation_token);
+    } catch (e) { setErr(explain(e)); setConfirm(null); } finally { setBusy(false); }
+  };
 
-function ConfirmInline({ pending, busy, onConfirm, onCancel }: { pending: Pending; busy: boolean; onConfirm: () => void; onCancel: () => void }) {
+  const pending = cap && (busy || queued) && last.current !== null ? pendingWords(cap, last.current) : null;
+  return {
+    value: want ?? cur, busy, pending, err, confirm, commit, toggle, confirmDirect,
+    cancel: () => setConfirm(null),
+    retry: () => { if (last.current !== null) void commit(last.current); },
+  };
+}
+type Command = ReturnType<typeof useCommand>;
+
+export function ConfirmInline({ summary, busy, onConfirm, onCancel }: { summary: string; busy: boolean; onConfirm: () => void; onCancel: () => void }) {
   return (
     <div className="conf" role="group" aria-label="Confirmation required">
-      <p>{pending.summary}</p>
+      <p>{summary}</p>
       <div className="row">
         <button className="primary" onClick={onConfirm} disabled={busy}>Confirm</button>
         <button onClick={onCancel}>Cancel</button>
@@ -99,244 +132,225 @@ function ConfirmInline({ pending, busy, onConfirm, onCancel }: { pending: Pendin
   );
 }
 
-function CapControl({ ep, cap, hubDown }: { ep: Endpoint; cap: Capability; hubDown: boolean }) {
+function Feedback({ cmd, showPending = true }: { cmd: Command; showPending?: boolean }) {
+  return (
+    <>
+      <CommandState pending={showPending ? cmd.pending : null} error={cmd.err} onRetry={cmd.retry} />
+      {cmd.confirm && <ConfirmInline summary={cmd.confirm.summary} busy={cmd.busy} onConfirm={cmd.confirmDirect} onCancel={cmd.cancel} />}
+    </>
+  );
+}
+
+// One actuator that is not the card's power switch: switch, choice, slider or number.
+function Control({ ep, cap, offline }: { ep: Endpoint; cap: Capability; offline: boolean }) {
   const { settle } = useLive();
-  const { send, confirmDirect, cancelPending, pending, busy, err } = useCapabilityAction(ep, cap);
+  const cmd = useCommand(ep, cap);
   const cur = ep.state?.[cap.id];
   const [draft, setDraft] = useState<number | null>(null);
-  const [want, setWant] = useState<boolean | null>(null); // switch value being sent (shown until the server state arrives)
-  const [done, setDone] = useState(false);
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const doneTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const guest = session.role === "guest";
-  // When the hub itself is unreachable, every device is treated as offline with its last known state.
-  const offline = !ep.online || !ep.enabled || hubDown;
-  const disabled = offline || busy;
+  useEffect(() => { setDraft(null); }, [cur]);
+  useEffect(() => { if (cmd.err) setDraft(null); }, [cmd.err]); // failed: back to the last known value
   const label = capLabel(cap.id);
-
-  useEffect(() => () => { clearTimeout(timer.current); clearTimeout(doneTimer.current); }, []);
-  // The server state arrived: drop the pending values.
-  useEffect(() => { setDraft(null); setWant(null); }, [cur]);
-
-  // A failed send reverts the pending value (rule 8); a successful one flashes "Done" briefly.
-  const commit = async (value: Value) => {
-    setDone(false);
-    const ok = await send(value);
-    if (!ok) { setDraft(null); setWant(null); return; }
-    setDone(true);
-    clearTimeout(doneTimer.current);
-    doneTimer.current = setTimeout(() => setDone(false), 1800);
-  };
-  // Rapid toggles collapse into one command carrying the last value.
-  const toggle = (v: boolean) => {
-    setWant(v);
-    clearTimeout(timer.current);
-    timer.current = setTimeout(() => { void commit(v); }, TOGGLE_DEBOUNCE_MS);
-  };
-
-  const unit = cap.unit ? ` ${cap.unit}` : "";
-  // A sensor of an offline device has no current value: the last one must never be shown as if it were.
-  const readout = unknownReading(ep, cap, hubDown) ? UNKNOWN : cur == null ? "—" : `${String(cur)}${cap.kind === "sensor" ? unit : ""}`;
-  let control: React.ReactNode;
-  // Guests never see a control that won't work for them: read-only state text only, no switch/select/slider/input.
-  if (guest) {
-    control = <span className="readout">{readout}</span>;
-  } else if (cap.kind === "sensor") {
-    control = <span className="readout">{readout}</span>;
+  const disabled = offline || cmd.busy;
+  let control: ReactNode;
+  if (session.role === "guest") {
+    control = <span className="readout">{formatValue(cap, cur, true)}</span>; // guests never get a control that won't work for them
   } else if (cap.type === "bool") {
-    const on = want ?? cur === true;
-    control = (
-      <label className="switch">
-        <input type="checkbox" role="switch" aria-label={label} checked={on} disabled={offline} tabIndex={offline ? -1 : undefined} onChange={(e) => toggle(e.target.checked)} />
-        <span className="switch-label">{on ? "On" : "Off"}</span>
-      </label>
-    );
+    control = <Switch label={`${ep.name} ${label.toLowerCase()}`} checked={cmd.value === true} disabled={offline} pending={!!cmd.pending} onChange={cmd.toggle} />;
   } else if (cap.type === "enum") {
     control = (
-      <select aria-label={label} value={typeof cur === "string" ? cur : ""} disabled={disabled} tabIndex={offline ? -1 : undefined} onChange={(e) => void commit(e.target.value)}>
-        {typeof cur !== "string" && <option value="" disabled>—</option>}
-        {(cap.values ?? []).map((v) => <option key={v} value={v}>{v}</option>)}
+      <select aria-label={label} value={typeof cmd.value === "string" ? cmd.value : ""} disabled={disabled} onChange={(e) => void cmd.commit(e.target.value)}>
+        {typeof cmd.value !== "string" && <option value="" disabled>—</option>}
+        {(cap.values ?? []).map((v) => <option key={v} value={v}>{sentence(v)}</option>)}
       </select>
     );
   } else if (cap.min != null && cap.max != null) {
-    const shown = draft ?? (typeof cur === "number" ? cur : cap.min);
+    const shown = draft ?? (typeof cmd.value === "number" ? cmd.value : cap.min);
+    const fill = cap.max > cap.min ? ((shown - cap.min) / (cap.max - cap.min)) * 100 : 0;
     // The command goes out on release (pointer up / key up), never on every drag tick.
-    const release = () => { if (draft !== null && draft !== cur) void commit(draft); };
+    const release = () => { if (draft !== null && draft !== cur) void cmd.commit(draft); };
+    const words = formatValue(cap, shown, true);
     control = (
       <span className="slider">
-        <input type="range" aria-label={label} min={cap.min} max={cap.max} step={cap.type === "int" ? 1 : "any"} value={shown} disabled={disabled} tabIndex={offline ? -1 : undefined}
+        <input type="range" aria-label={label} aria-valuetext={words} min={cap.min} max={cap.max} step={cap.type === "int" ? 1 : "any"} value={shown} disabled={disabled}
+          tabIndex={offline ? -1 : undefined} style={{ "--fill": `${fill}%` } as React.CSSProperties}
           onChange={(e) => setDraft(Number(e.target.value))} onPointerUp={release} onKeyUp={release} />
-        <output aria-label={`${label} value`}>{shown}{unit}</output>
+        <output aria-label={`${label} value`}>{words}</output>
       </span>
     );
   } else {
-    control = <input type="number" aria-label={label} defaultValue={typeof cur === "number" ? cur : undefined} disabled={disabled} tabIndex={offline ? -1 : undefined}
-      onKeyDown={(e) => { if (e.key === "Enter") void commit(Number((e.target as HTMLInputElement).value)); }} />;
+    control = <input type="number" aria-label={label} defaultValue={typeof cur === "number" ? cur : undefined} disabled={disabled}
+      onKeyDown={(e) => { if (e.key === "Enter") void cmd.commit(Number((e.target as HTMLInputElement).value)); }} />;
   }
-
-  const sending = busy || want !== null || (draft !== null && draft !== cur);
-  const failed = !guest && !!err;
   return (
     <div className="cap">
       <span className="cap-name">{label}</span>
       {control}
-      {!guest && !offline && (
-        <span className={`cap-state ${failed ? "failed" : sending ? "sending" : done ? "done" : ""}`} aria-live="polite">
-          {failed ? "Failed" : sending ? "Sending…" : done ? "Done" : ""}
-        </span>
-      )}
-      <SettleTrail s={settle[settleKey(ep.endpoint_id, cap.id)]} />
-      {!guest && pending !== null && <ConfirmInline pending={pending} busy={busy} onConfirm={confirmDirect} onCancel={cancelPending} />}
-      {!guest && err && <span className="err" role="alert">{err}</span>}
+      <Feedback cmd={cmd} />
+      <SettleTrail s={settle[settleKey(ep.endpoint_id, cap.id)]} cap={cap} />
+    </div>
+  );
+}
+
+// A sensor of a device that is not responding has no current value: the last one must never be shown as if it were.
+function SensorValue({ ep, cap, hubDown }: { ep: Endpoint; cap: Capability; hubDown: boolean }) {
+  const unknown = !ep.online || hubDown;
+  const value = unknown ? UNKNOWN : formatValue(cap, ep.state?.[cap.id]);
+  const selfExplaining = cap.id === "temperature" || cap.id === "humidity";
+  return (
+    <div className="sensor">
+      <span className={selfExplaining ? "sr-only" : "cap-name"}>{capLabel(cap.id)}</span>
+      <span className={`sensor-value${unknown ? " muted" : ""}`}>{value}</span>
     </div>
   );
 }
 
 export function EndpointCard({ ep, hubDown = false }: { ep: Endpoint; hubDown?: boolean }) {
   const guest = session.role === "guest";
-  const online = ep.online && !hubDown;
+  const offline = !ep.online || !ep.enabled || hubDown;
+  const power = ep.capabilities.find((c) => c.id === "power" && c.type === "bool" && c.kind === "actuator");
+  const cmd = useCommand(ep, power);
+  const on = !!power && cmd.value === true && ep.online && !hubDown;
+  // The whole card is a switch only where a stray tap does no harm: one plain on/off capability, nothing to confirm.
+  const tappable = !guest && !offline && !!power && ep.capabilities.length === 1 && ep.risk !== "confirm" && TAP_TYPES.has(ep.type);
+  const tap = (e: MouseEvent) => {
+    if ((e.target as HTMLElement).closest("button, input, select, a, label, .conf, [role=alert]")) return;
+    cmd.toggle(cmd.value !== true);
+  };
+  const position = ep.capabilities.find((c) => c.id === "position" && ep.type === "cover");
+  const sensors = ep.capabilities.filter((c) => c.kind === "sensor");
+  const controls = ep.capabilities.filter((c) => c.kind === "actuator" && c !== power);
+  const Icon = TYPE_ICON[ep.type] ?? IconSensor;
+
+  let sub: ReactNode = null;
+  if (!ep.online && !hubDown) sub = <NotResponding />;
+  else if (!ep.enabled) sub = "Paused";
+  else if (cmd.pending) sub = <span aria-live="polite">{cmd.pending}</span>;
+  else if (power) sub = cmd.value === true ? "On" : cmd.value === false ? "Off" : null;
+  else if (position && ep.state?.position != null) sub = formatValue(position, ep.state.position);
+
   return (
-    <article className={`card ${online ? "" : "offline"}`} aria-label={ep.name}>
-      <header>
-        <h3>{ep.name}</h3>
-        <span className={`badge ${online ? "ok" : "off"}`}>{online ? "online" : "offline"}</span>
-        {!ep.enabled && <span className="badge off">disabled</span>}
+    <article className={`card device${on ? " is-on" : ""}${offline ? " offline" : ""}${tappable ? " tappable" : ""}${cmd.pending ? " is-pending" : ""}`}
+      aria-label={ep.name} onClick={tappable ? tap : undefined}>
+      <header className="device-head">
+        <span className="type-icon"><Icon /></span>
+        <div className="device-title">
+          <h3>{ep.name}</h3>
+          {sub && <p className="device-sub">{sub}</p>}
+        </div>
         {guest && <span className="badge view-only">View only</span>}
+        {power && !guest && <Switch label={ep.name} checked={cmd.value === true} disabled={offline} pending={!!cmd.pending} onChange={cmd.toggle} />}
       </header>
-      <div className="muted small"><span className="type-badge"><span aria-hidden="true">{TYPE_ICON[ep.type] ?? "•"}</span> {ep.type}</span>{ep.tags?.length ? ` · ${ep.tags.join(", ")}` : ""}</div>
-      {ep.capabilities.map((c) => <CapControl key={c.id} ep={ep} cap={c} hubDown={hubDown} />)}
+      {power && <Feedback cmd={cmd} showPending={false} />}
+      {sensors.length > 0 && <div className="sensors">{sensors.map((c) => <SensorValue key={c.id} ep={ep} cap={c} hubDown={hubDown} />)}</div>}
+      {controls.map((c) => <Control key={c.id} ep={ep} cap={c} offline={offline} />)}
     </article>
   );
 }
 
-// Risky devices look different: never a switch/toggle. Unlock always goes through the server's confirmation.
-// An unlocked lock washes the whole card risk-soft.
+// Risky devices look different: never a switch. Unlock always goes through the server's confirmation.
 export function LockCard({ ep, hubDown = false }: { ep: Endpoint; hubDown?: boolean }) {
   const cap = ep.capabilities.find((c) => c.kind === "actuator") ?? ep.capabilities[0];
-  const { send, confirmDirect, cancelPending, pending, busy, err } = useCapabilityAction(ep, cap);
-  const cur = ep.state?.[cap.id];
-  const locked = cur !== "unlocked";
+  const cmd = useCommand(ep, cap);
+  // A lock never shows the wanted value as if it had happened: only what the server reported.
+  const locked = ep.state?.[cap.id] !== "unlocked";
   const guest = session.role === "guest";
-  const online = ep.online && !hubDown;
-  const offline = !online || !ep.enabled;
-  const disabled = offline || busy;
+  const offline = !ep.online || !ep.enabled || hubDown;
+  const Icon = locked ? IconLock : IconUnlock;
+  const state = locked ? "Locked" : "Unlocked";
 
   return (
-    <article className={`lock-card ${locked ? "" : "unlocked"} ${offline ? "offline" : ""}`} aria-label={ep.name}>
-      <header>
-        <h3>{ep.name}</h3>
-        <span className={`badge ${online ? "ok" : "off"}`}>{online ? "online" : "offline"}</span>
+    <article className={`card device lock-card${locked ? "" : " unlocked"}${offline ? " offline" : ""}`} aria-label={ep.name}>
+      <header className="device-head">
+        <span className="type-icon"><Icon /></span>
+        <div className="device-title">
+          <h3>{ep.name}</h3>
+          <p className="device-sub">
+            {!ep.online && !hubDown ? <NotResponding /> : !ep.enabled ? "Paused" : <span className="secured-label">Secured device</span>}
+          </p>
+        </div>
         {guest && <span className="badge view-only">View only</span>}
       </header>
-      <span className="secured-label">Secured device</span>
-      <p className="lock-state">{locked ? "Locked" : "Unlocked"}</p>
+      <p className="lock-state">{offline ? `Last known: ${state.toLowerCase()}` : state}</p>
       {!guest && (
-        <button
-          className="primary unlock-action"
-          disabled={disabled}
-          tabIndex={offline ? -1 : undefined}
-          onClick={() => send(locked ? "unlocked" : "locked")}
-        >
-          {locked ? "Unlock…" : "Lock…"}
+        <button className="unlock-action" disabled={offline || cmd.busy} onClick={() => void cmd.commit(locked ? "unlocked" : "locked")}>
+          {cmd.pending ?? (locked ? "Unlock…" : "Lock…")}
         </button>
       )}
-      {!guest && pending !== null && <ConfirmInline pending={pending} busy={busy} onConfirm={confirmDirect} onCancel={cancelPending} />}
-      {!guest && err && <span className="err" role="alert">{err}</span>}
+      {!guest && <Feedback cmd={cmd} showPending={false} />}
     </article>
   );
 }
 
-type Reading = { label: string; value: string };
+type Tile = { key: string; label: string; value: string };
 
-const UNKNOWN = "unknown";
-const unknownReading = (e: Endpoint, c: Capability, hubDown: boolean) => c.kind === "sensor" && (!e.online || hubDown);
-
-// Room readings strip: sensors, AC target, blind position — 1 to 4 values, generic across endpoint types.
-function roomReadings(eps: Endpoint[], hubDown: boolean): Reading[] {
-  const out: Reading[] = [];
-  for (const e of eps) {
-    for (const c of e.capabilities) {
-      if (out.length >= 4) break;
-      const v = e.state?.[c.id];
-      if (unknownReading(e, c, hubDown)) { out.push({ label: e.name, value: UNKNOWN }); continue; }
-      if (v == null) continue;
-      if (c.kind === "sensor") out.push({ label: e.name, value: `${String(v)}${c.unit ? ` ${c.unit}` : ""}` });
-      else if (e.type === "cover" && c.id === "position") out.push({ label: e.name, value: `${String(v)}${c.unit ?? "%"}` });
-      else if (e.type === "thermostat" && c.id === "target") out.push({ label: e.name, value: `${String(v)}${c.unit ? ` ${c.unit}` : ""}` });
+// Only what is worth a glance: temperature, humidity, and what is on. Each tile is named after the capability it shows
+// (never after the device, whose name may say something else), and nothing stale is shown.
+export function summaryTiles(eps: Endpoint[], hubDown: boolean): Tile[] {
+  if (hubDown) return [];
+  const live = eps.filter((e) => e.online && e.enabled);
+  const out: Tile[] = [];
+  for (const id of ["temperature", "humidity"]) {
+    for (const e of live) {
+      const cap = e.capabilities.find((c) => c.id === id && c.kind === "sensor");
+      const v = e.state?.[id];
+      if (cap && typeof v === "number") { out.push({ key: id, label: capLabel(id), value: formatValue(cap, v, true) }); break; }
     }
   }
-  return out.slice(0, 4);
+  const on = live.filter((e) => e.state?.power === true);
+  if (on.length) out.push({ key: "on", label: "On now", value: on.length === 1 ? on[0].name : `${on.length} devices` });
+  return out;
 }
 
 function ReadingsStrip({ eps, hubDown }: { eps: Endpoint[]; hubDown: boolean }) {
-  const readings = roomReadings(eps, hubDown);
-  if (!readings.length) return null;
+  const tiles = summaryTiles(eps, hubDown);
+  if (!tiles.length) return null;
   return (
-    <div className="readings-strip" aria-label="Room readings">
-      {readings.map((r, i) => (
-        <div key={i} className="reading">
-          <div className="reading-label">{r.label}</div>
-          <div className="reading-value">{r.value}</div>
+    <div className="readings-strip" role="group" aria-label="Room readings">
+      {tiles.map((t) => (
+        <div key={t.key} className="reading">
+          <div className="reading-label">{t.label}</div>
+          <div className="reading-value">{t.value}</div>
         </div>
       ))}
     </div>
   );
 }
 
-// "2 on · 1 off" over devices that report a power state; otherwise a plain device count.
-function roomSummary(eps: Endpoint[]): string {
-  const powered = eps.filter((e) => typeof e.state?.power === "boolean");
-  if (!powered.length) return `${eps.length} ${eps.length === 1 ? "device" : "devices"}`;
-  const on = powered.filter((e) => e.state?.power === true).length;
-  return `${on} on · ${powered.length - on} off`;
-}
-
 export function Devices() {
   const { endpoints, loadError, ws } = useLive();
   const toast = useToast();
   useEffect(() => { if (loadError) toast(loadError); }, [loadError, toast]);
-  const rooms = useMemo(() => {
-    const set = new Set<string>();
-    for (const e of endpoints ?? []) set.add(e.room);
-    return [...set].sort((a, b) => a.localeCompare(b));
-  }, [endpoints]);
+  const rooms = useMemo(() => [...new Set((endpoints ?? []).map((e) => e.room))].sort((a, b) => a.localeCompare(b)), [endpoints]);
   const [room, setRoom] = useState<string | null>(null);
   const activeRoom = room && rooms.includes(room) ? room : rooms[0] ?? null;
   const roomEps = useMemo(() => (endpoints ?? []).filter((e) => e.room === activeRoom), [endpoints, activeRoom]);
   const others = rooms.filter((r) => r !== activeRoom);
-  // When the hub itself is unreachable, show one banner and treat every device as offline with its last known state.
+  // Without the live connection nothing on screen is known to be current: no controls, no sensor values.
   const hubDown = ws === "reconnecting" || ws === "closed";
+  const empty = session.role === "guest" ? "No devices visible to you." : session.role === "admin" ? "No devices yet. Add one in Admin." : "No devices yet.";
 
   return (
     <section>
-      <h2>Devices <span className={`ws ws-${ws}`} aria-label={`live connection ${ws}`}>{ws === "open" ? "live" : ws}</span></h2>
+      <h2>Devices</h2>
       {loadError && <p className="err" role="alert">{loadError}</p>}
       {endpoints === null && !loadError && (
         <div className="grid" aria-busy="true" aria-label="Loading devices">
           {[0, 1, 2].map((i) => <div key={i} className="card skeleton" aria-hidden="true"><span className="sk sk-title" /><span className="sk sk-line" /><span className="sk sk-line" /></div>)}
         </div>
       )}
-      {endpoints?.length === 0 && (
-        <div className="empty">
-          <p>{session.role === "guest" ? "No devices visible to you." : "No devices yet. Add one in Admin."}</p>
-        </div>
-      )}
-      {hubDown && (
-        <div className={`banner ${ws === "closed" ? "warn" : "info"}`} role="status">
-          {ws === "closed" ? "Hub unreachable. Showing the last known state for every device." : "Reconnecting to the hub. Showing the last known state for every device."}
-        </div>
-      )}
+      {endpoints?.length === 0 && <div className="empty"><p>{empty}</p></div>}
+      {endpoints !== null && endpoints.length > 0 && <Scenes hubDown={hubDown} />}
       {rooms.length > 0 && (
         <div className="devices-layout">
           <nav className="room-tabs segmented" aria-label="Rooms">
             {rooms.map((r) => (
-              <button key={r} aria-pressed={r === activeRoom} onClick={() => setRoom(r)}>{r}</button>
+              <button key={r} aria-pressed={r === activeRoom} onClick={() => setRoom(r)}>{roomLabel(r)}</button>
             ))}
           </nav>
           <div className="devices-main">
             {activeRoom && (
               <div>
-                <h3 className="room-name">{activeRoom}</h3>
+                <h3 className="room-name">{roomLabel(activeRoom)}</h3>
                 <ReadingsStrip eps={roomEps} hubDown={hubDown} />
                 <div className="grid">
                   {roomEps.map((e) => (e.type === "lock" ? <LockCard key={e.endpoint_id} ep={e} hubDown={hubDown} /> : <EndpointCard key={e.endpoint_id} ep={e} hubDown={hubDown} />))}
@@ -345,11 +359,11 @@ export function Devices() {
             )}
           </div>
           {others.length > 0 && (
-            <aside className="rail" aria-label="Around the house">
-              <h3>Around the house</h3>
+            <aside className="rail" aria-label="Other rooms">
+              <h3>Other rooms</h3>
               {others.map((r) => (
                 <button key={r} type="button" className="rail-room" onClick={() => setRoom(r)}>
-                  <span className="room-label">{r}</span>
+                  <span>{roomLabel(r)}</span>
                   <span className="muted small">{roomSummary((endpoints ?? []).filter((e) => e.room === r))}</span>
                 </button>
               ))}

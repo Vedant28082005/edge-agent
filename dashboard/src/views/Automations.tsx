@@ -2,12 +2,12 @@ import { useToast } from "../toast";
 import { useCallback, useEffect, useState } from "react";
 import { api, ApiError, session } from "../api/client";
 import type {
-  AutomationAction, AutomationClause, AutomationKillSwitch, AutomationOutcome, AutomationRule, AutomationRuleInput, AutomationRun,
+  ActionStatus, AutomationAction, AutomationClause, AutomationKillSwitch, AutomationOutcome, AutomationRule, AutomationRuleInput, AutomationRun,
   AutomationRunPage, AutomationTrigger, Capability, Endpoint, Weekday,
 } from "../api/types";
 import { explain } from "../errors";
 import { useLive } from "../live";
-import { capLabel } from "./Devices";
+import { capLabel, roomLabel, STATUS_WORDS, when } from "../format";
 
 type Scalar = boolean | number | string;
 const DAYS: Weekday[] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
@@ -34,7 +34,7 @@ function describeTrigger(t: AutomationTrigger, n: Names): string {
   switch (t.type) {
     case "device_state_change":
       return `${n(t.endpoint_id)} ${capLabel(t.capability).toLowerCase()} changes${t.from !== undefined ? ` from ${val(t.from)}` : ""}${t.to !== undefined ? ` to ${val(t.to)}` : ""}`;
-    case "device_offline": return `${n(t.endpoint_id)} is offline for ${dur(t.for_s ?? 60)}`;
+    case "device_offline": return `${n(t.endpoint_id)} stops responding for ${dur(t.for_s ?? 60)}`;
     case "duration_in_state": return `${n(t.endpoint_id)} ${capLabel(t.capability).toLowerCase()} stays ${val(t.value)} for ${dur(t.for_s)}`;
     case "time_of_day": return `At ${t.at}${t.days ? ` on ${t.days.join(", ")}` : " every day"}`;
     case "schedule":
@@ -54,10 +54,10 @@ function describeAction(a: AutomationAction, n: Names): string {
 
 const OUTCOME: Record<AutomationOutcome, string> = {
   fired: "Ran", skipped_condition: "Skipped: condition not met", skipped_cooldown: "Skipped: cooling down", skipped_daily_limit: "Skipped: daily limit reached",
-  skipped_offline: "Skipped: device offline", blocked_confirm: "Blocked: needs your confirmation", blocked_scope: "Blocked: no access to the room",
+  skipped_offline: "Skipped: device not responding", blocked_confirm: "Blocked: needs your confirmation", blocked_scope: "Blocked: no access to the room",
   failed: "Failed", suppressed_kill_switch: "Not run: automations paused",
 };
-const OUTCOME_TONE: Partial<Record<AutomationOutcome, string>> = { fired: "ok", failed: "warn", blocked_confirm: "warn", blocked_scope: "warn" };
+const OUTCOME_TONE: Partial<Record<AutomationOutcome, string>> = { fired: "on", failed: "warn", blocked_confirm: "warn", blocked_scope: "warn" };
 
 function Runs({ ruleId }: { ruleId: string }) {
   const [items, setItems] = useState<AutomationRun[] | null>(null);
@@ -83,9 +83,9 @@ function Runs({ ruleId }: { ruleId: string }) {
         {items.map((r) => (
           <li key={r.run_id}>
             <span className={`badge ${OUTCOME_TONE[r.outcome] ?? "off"}`}>{OUTCOME[r.outcome]}</span>
-            {r.action_status && <span className="muted small">result: {r.action_status.replace(/_/g, " ")}</span>}
+            {r.action_status && <span className="muted small">result: {STATUS_WORDS[r.action_status as ActionStatus]?.toLowerCase() ?? r.action_status.replace(/_/g, " ")}</span>}
             {r.error && <span className="muted small">{explain(r.error)}</span>}
-            <time className="muted small">{new Date(r.ts * 1000).toLocaleString()}</time>
+            <time className="muted small">{when(r.ts * 1000)}</time>
           </li>
         ))}
       </ul>
@@ -108,7 +108,7 @@ function RuleCard({ rule, names, onChanged }: { rule: AutomationRule; names: Nam
     <li className="card rule">
       <header>
         <h3>{rule.name}</h3>
-        <span className={`badge ${rule.status === "approved" ? "ok" : rule.status === "proposed" ? "info" : "off"}`}>
+        <span className={`badge ${rule.status === "approved" ? "on" : rule.status === "proposed" ? "info" : "off"}`}>
           {rule.status === "approved" ? "On" : rule.status === "proposed" ? "Needs approval" : "Off"}
         </span>
         {rule.created_by === "llm" && <span className="badge view-only">Suggested by the assistant</span>}
@@ -119,7 +119,7 @@ function RuleCard({ rule, names, onChanged }: { rule: AutomationRule; names: Nam
       <p className="rule-line"><strong>Then</strong> {describeAction(rule.action, names)}</p>
       <p className="muted small">
         At most once every {dur(rule.cooldown_s)}, {rule.max_runs_per_day} a day
-        {rule.rooms && rule.rooms.length > 0 ? ` · ${rule.rooms.join(", ")}` : ""}
+        {rule.rooms && rule.rooms.length > 0 ? ` · ${rule.rooms.map(roomLabel).join(", ")}` : ""}
       </p>
       {rule.broken && <p className="muted small">A device this rule uses was removed or changed, so it will not run. Delete it and create a new one.</p>}
       <div className="row">
@@ -143,7 +143,7 @@ function RuleCard({ rule, names, onChanged }: { rule: AutomationRule; names: Nam
 }
 
 // ---------------------------------------------------------------- create form
-const epLabel = (e: Endpoint) => `${e.name} (${e.room})`;
+const epLabel = (e: Endpoint) => `${e.name} (${roomLabel(e.room)})`;
 
 function ValueInput({ cap, value, onChange, label, optional }: { cap?: Capability; value: string; onChange: (v: string) => void; label: string; optional?: boolean }) {
   const blank = optional ? <option value="">any</option> : null;
@@ -193,7 +193,7 @@ function DayChecks({ value, onChange, label }: { value: Weekday[]; onChange: (d:
 
 type TType = AutomationTrigger["type"];
 const TRIGGER_LABEL: Record<TType, string> = {
-  device_state_change: "A device changes", device_offline: "A device goes offline", duration_in_state: "A device stays in a state",
+  device_state_change: "A device changes", device_offline: "A device stops responding", duration_in_state: "A device stays in a state",
   time_of_day: "At a time of day", schedule: "On a repeating schedule",
 };
 type ClauseDraft = { kind: "device_state" | "time_window"; pick: Pick; op: Op; value: string; after: string; before: string };

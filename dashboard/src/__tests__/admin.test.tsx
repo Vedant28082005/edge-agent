@@ -131,7 +131,7 @@ describe("admin", () => {
     expect(await screen.findByText("This node was already approved by someone else.")).toBeInTheDocument();
   });
 
-  it("forget: first call returns the usage list, only a second explicit confirm sends confirm=true", async () => {
+  it("remove: first call returns the usage list, only a second explicit confirm sends confirm=true", async () => {
     const urls: string[] = [];
     server.use(
             route("get", "/admin/nodes", () => ({ json: [{ ...pending, status: "online" }] })),
@@ -144,14 +144,15 @@ describe("admin", () => {
     );
     const { user } = await openApp("admin");
     await user.click(screen.getByRole("button", { name: "Admin" }));
-    await user.click(await screen.findByRole("button", { name: "Forget" }));
-    await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Yes, forget" }));
+    await user.click(await screen.findByRole("button", { name: "Remove" }));
+    expect(await screen.findByRole("alertdialog")).toHaveTextContent("removed and its credentials revoked");
+    await user.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Yes, remove" }));
     await waitFor(() => expect(urls).toEqual([""]));
     const dlg = await screen.findByRole("alertdialog");
     await waitFor(() => expect(dlg).toHaveTextContent("Used by 2 scenes"));
     expect(dlg).toHaveTextContent("Used by 2 scenes, 1 automation");
     expect(urls).toEqual([""]);
-    await user.click(within(dlg).getByRole("button", { name: "Forget anyway" }));
+    await user.click(within(dlg).getByRole("button", { name: "Remove anyway" }));
     await waitFor(() => expect(urls).toEqual(["", "?confirm=true"]));
   });
 
@@ -173,15 +174,15 @@ describe("admin", () => {
 
     await user.type(screen.getByLabelText("New username"), "visitor");
     await user.type(screen.getByLabelText("New password"), "long-enough-pw");
-    const newRole = screen.getByRole("group", { name: "New role" });
-    await user.click(within(newRole).getByRole("button", { name: "guest" }));
+    const newRole = screen.getByRole("combobox", { name: "New role" });
+    await user.selectOptions(newRole, "guest");
     const newRooms = screen.getByRole("group", { name: "New rooms" });
     await user.click(within(newRooms).getByRole("checkbox", { name: "hall" }));
     await user.click(screen.getByRole("button", { name: "Create" }));
     await waitFor(() => expect(body).toEqual({ username: "visitor", password: "long-enough-pw", role: "guest", rooms: ["hall"] }));
   });
 
-  it("action log: filters go to the query, cursor pages append, errors are explained", async () => {
+  it("activity: filters go to the query, cursor pages append, errors are explained", async () => {
     const urls: URL[] = [];
     server.use(
       route("get", "/admin/nodes", () => ({ json: [] })),
@@ -198,11 +199,12 @@ describe("admin", () => {
     );
     const { user } = await openApp("admin");
     await user.click(screen.getByRole("button", { name: "Admin" }));
-    const table = await screen.findByRole("table", { name: "Action log" });
+    const table = await screen.findByRole("table", { name: "Activity" });
     await waitFor(() => expect(within(table).getAllByRole("row")).toHaveLength(3)); // header + 2
     const sceneRow = within(table).getAllByRole("row")[2]; // plain name, not the raw `kind` enum
-    expect(sceneRow.textContent).toContain("Run scene");
-    expect(sceneRow.textContent).toContain("movie");
+    expect(sceneRow.textContent).toContain("Run scene movie"); // blocked, so not "Ran"
+    expect(sceneRow.textContent).toContain("Blocked");
+    expect(sceneRow.textContent).not.toContain("confirmation_required");
     expect(urls[0].search).toBe("");
 
     await user.click(screen.getByRole("button", { name: "Load 50 more" }));
@@ -212,7 +214,7 @@ describe("admin", () => {
     expect(screen.getByText("Showing 3 (all matching)")).toBeInTheDocument();
 
     await user.selectOptions(screen.getByLabelText("Filter status"), "denied");
-    await user.selectOptions(screen.getByLabelText("Filter device"), "Front door (hall)");
+    await user.selectOptions(screen.getByLabelText("Filter device"), "Front door (Hall)");
     await user.click(screen.getByRole("button", { name: "Apply" }));
     await waitFor(() => expect(within(table).getAllByRole("row")).toHaveLength(2)); // replaced, not appended
     const last = urls[urls.length - 1];
