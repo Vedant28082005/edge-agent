@@ -33,6 +33,7 @@ class AgentConfig:
     include_state_events: bool = False
     warm_prefix: bool = True                  # (S8i) one throwaway request on startup/registry change to pre-fill the KV cache
     sched: dict = field(default_factory=dict)   # scheduler: see sched/config.py (flags, thresholds, cost table)
+    retention: dict = field(default_factory=dict)   # pruning of chat history and traces: see retention.py
 
 
 def load_config(path: str | None) -> AgentConfig:
@@ -47,6 +48,8 @@ def load_config(path: str | None) -> AgentConfig:
             setattr(cfg, k, v)
     from .sched.config import SchedConfig
     SchedConfig.from_dict(cfg.sched)                  # fail at startup on an unknown or malformed scheduler key
+    from .retention import retention_settings
+    retention_settings(cfg.retention)
     if cfg.llm_format not in ("json", "homebench"):
         raise ValueError("llm_format must be 'json' or 'homebench'")
     if cfg.host not in ("127.0.0.1", "::1", "localhost") and not cfg.allow_non_loopback:

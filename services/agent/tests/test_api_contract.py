@@ -86,7 +86,7 @@ def test_insecure_no_auth_only_with_mock():
 
 async def test_health(api):
     j = (await api.client.get("/v1/health")).json()
-    assert j == {"ok": True, "llm": "mock", "hub": "up"}
+    assert {k: j[k] for k in ("ok", "llm", "hub")} == {"ok": True, "llm": "mock", "hub": "up"}      # 1.4.0 adds llm_check, db
     await api.server.stop()
     j = (await api.client.get("/v1/health")).json()
     assert j["hub"] == "down" and j["ok"] is False

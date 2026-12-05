@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Edge Agent Internal API (agent)
-  version: 1.3.0
+  version: 1.4.0
   description: |
     The agent's local API. Listens on 127.0.0.1:8200 only (never on a public or tailnet interface); the only
     caller is the gateway. Changing this file requires bumping info.version.
@@ -166,7 +166,11 @@ paths:
     get:
       tags: [system]
       operationId: agentHealth
-      description: Authenticated liveness and readiness (LLM, hub reachability). No secrets or prompts in the answer.
+      description: |
+        Authenticated liveness and readiness (LLM, hub reachability). No secrets or prompts in the answer.
+        1.4.0 adds `llm_check` and `db` (additive; `ok`, `llm` and `hub` are unchanged). `llm_check` is the agent's cached
+        result of llama-server's own `GET /health`, refreshed about every 15 s in the background, never because of this
+        request. `db` describes the agent's own database. A reader must accept an answer without these two (older agent).
       responses:
         '200': {description: Health, content: {application/json: {schema: {$ref: '#/components/schemas/Health'}}}}
         '401': {$ref: '#/components/responses/Unauthorized'}
@@ -285,3 +289,22 @@ components:
         ok: {type: boolean}
         llm: {type: string, enum: [up, down, mock]}
         hub: {type: string, enum: [up, down, mock]}
+        llm_check:
+          type: object
+          additionalProperties: false
+          required: [ok, latency_ms, checked_at]
+          description: Cached background check of llama-server's GET /health.
+          properties:
+            ok: {type: boolean, description: "False also until the first check has finished (`checked_at` null)"}
+            latency_ms: {type: [integer, 'null'], minimum: 0, description: Null when the check failed, has not run, or in mock mode}
+            checked_at: {type: [integer, 'null'], minimum: 1000000000, description: Unix time in seconds of the last finished check}
+        db:
+          type: object
+          additionalProperties: false
+          required: [bytes, wal_bytes, rows_traces, rows_messages]
+          description: The agent's database. A value that cannot be read is null.
+          properties:
+            bytes: {type: [integer, 'null'], minimum: 0, description: Size of the main database file}
+            wal_bytes: {type: [integer, 'null'], minimum: 0, description: Size of the write-ahead log, 0 when there is none}
+            rows_traces: {type: [integer, 'null'], minimum: 0}
+            rows_messages: {type: [integer, 'null'], minimum: 0}
