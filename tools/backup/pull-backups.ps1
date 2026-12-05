@@ -12,7 +12,8 @@
 .PARAMETER Target
   ssh destination of the brain.
 .PARAMETER OutDir
-  Folder on this PC. It must not be inside the repository. Default: <your profile>\edge-backups
+  Folder on this PC. Default: edge-backups in the repository, which git ignores (tools\secret_scan.py also refuses
+  these files). A folder inside the repository that git does not ignore is refused.
 .PARAMETER Count
   How many of the newest backups (1-7).
 .PARAMETER DryRun
@@ -27,11 +28,15 @@ param(
     [switch]$DryRun
 )
 $ErrorActionPreference = 'Stop'
-if (-not $OutDir) { $OutDir = Join-Path $env:USERPROFILE 'edge-backups' }
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+if (-not $OutDir) { $OutDir = Join-Path $repo 'edge-backups' }
 $full = [System.IO.Path]::GetFullPath($OutDir)
 if ($full -eq $repo -or $full.StartsWith($repo + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
-    throw 'OutDir must not be inside the repository'
+    # 'x' matches no file pattern, so this asks whether the FOLDER is ignored
+    $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    & git -C $repo check-ignore -q -- (Join-Path $full 'x')
+    $code = $LASTEXITCODE; $ErrorActionPreference = $prev
+    if ($code -ne 0) { throw 'OutDir is inside the repository and git does not ignore it' }
 }
 
 function Invoke-Native([string]$exe, [string[]]$arguments) {
@@ -77,4 +82,5 @@ try {
 } finally {
     Invoke-Native 'ssh' @($Target, "rm -f -- $export/edge-*.tar.gz $export/edge-*.tar.gz.sha256") | Out-Null
 }
-Write-Host "Backups are in $full. They contain hashed node passwords and the broker's server key: keep them private."
+Write-Host "Backups are in $full"
+Write-Warning 'This copy holds the broker private key and hashed node credentials: keep it private.'

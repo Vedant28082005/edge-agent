@@ -136,6 +136,29 @@ def test_a_missing_database_fails_and_keeps_the_old_backups(brain, monkeypatch, 
     assert not list(brain.dest.glob(".work-*")) and not list(brain.dest.glob(".partial-*"))
 
 
+def test_pruned_history_does_not_fail_the_restore_test(brain, monkeypatch):
+    """The agent deletes rows older than 30 days. A backup is checked against its own manifest, never against the live count."""
+    clock = [float(T0)]
+    monkeypatch.setattr(eb.time, "time", lambda: clock[0])
+    assert eb.main(brain.args("backup")) == 0
+    for c in brain.live:
+        c.execute("DELETE FROM things WHERE id > 5")
+    assert eb.main(brain.args("restore-test")) == 0              # the older backup, with more rows than live
+    clock[0] += 8 * DAY
+    assert eb.main(brain.args("run")) == 0                       # a newer one with fewer rows than the one before
+    with tarfile.open(eb.archives(brain.dest)[0]) as t:
+        assert json.load(t.extractfile("manifest.json"))["files"]["db/agent.sqlite"]["rows"] == {"things": 5}
+
+
+def test_plan_reads_only(brain, capsys):
+    assert eb.main(brain.args("plan")) == 0
+    out = capsys.readouterr().out
+    assert "db/agent.sqlite" not in out and "agent.sqlite" in out and "dynamic-security.json" in out
+    assert MARK not in out and "secret" not in out and not brain.dest.exists()
+    (brain.etc / "mosquitto" / "certs" / "server.key").unlink()
+    assert eb.main(brain.args("plan")) == 1 and not brain.dest.exists()
+
+
 def test_overlapping_runs_are_refused(brain, capsys):
     eb.private_dir(brain.dest)
     with eb.lock(brain.dest):

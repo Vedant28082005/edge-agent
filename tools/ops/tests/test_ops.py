@@ -13,6 +13,7 @@ import pytest
 OPS = Path(__file__).resolve().parents[1]
 TOOLS = OPS.parent
 sys.path.insert(0, str(OPS / "brain"))
+sys.path.insert(0, str(OPS.parent))
 
 import disk_guard as dg  # noqa: E402
 
@@ -78,3 +79,14 @@ def test_install_scripts_dry_run_changes_nothing(script):
 @pytest.mark.parametrize("script", SCRIPTS, ids=lambda p: p.parent.name)
 def test_install_scripts_refuse_an_unknown_argument(script):
     assert subprocess.run([SH, script.as_posix(), "--yes"], capture_output=True, timeout=60).returncode == 2
+
+
+@pytest.mark.parametrize("name,refused", [
+    ("edge-20261205-032000.tar.gz", True), ("some/dir/edge-20261205-032000.tar.gz.sha256", True),
+    ("edge-backups/anything.txt", True), ("docs/edge-agent.md", False), ("tools/backup/edge_backup.py", False)])
+def test_a_pulled_backup_can_never_be_committed(name, refused):
+    import secret_scan
+    assert bool(secret_scan.BAD_NAME.search(name)) is refused
+    git = shutil.which("git")
+    if refused and git:
+        assert subprocess.run([git, "-C", str(TOOLS.parent), "check-ignore", "-q", "--no-index", name], timeout=60).returncode == 0

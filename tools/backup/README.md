@@ -16,5 +16,5 @@ Try it on the PC against any copy of the layout (no root, no network):
 ```
 
 ```text
-python edge_backup.py --data-root <dir> --etc <dir> --dest <dir> run | backup | restore-test | list
+python edge_backup.py --data-root <dir> --etc <dir> --dest <dir> plan | run | backup | restore-test | list
 ```

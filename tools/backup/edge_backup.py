@@ -7,6 +7,7 @@
     edge_backup.py list           the kept backups
     edge_backup.py export --to DIR [--owner USER] [--count N]
                                   copy the newest backups where USER can scp them (tools/backup/pull-backups.ps1)
+    edge_backup.py plan           dry run: what a backup would read; writes nothing
 
 One backup is one tar.gz holding: a consistent copy of the three SQLite databases (online backup API, never a file copy of
 a live database), /etc/edge-agent/config/*.json, the Mosquitto certificates and dynamic-security state, and a manifest with
@@ -364,6 +365,20 @@ def cmd_run(a) -> None:
         cmd_restore_test(a)
 
 
+def cmd_plan(a) -> None:
+    """What a backup would read, and whether it is all there. Writes nothing."""
+    sources = [a.data_root / below for below in DATABASES.values()]
+    configs = sorted((a.etc / "config").glob("*.json"))
+    if not configs:
+        raise BackupError(f"no *.json under {a.etc / 'config'}")
+    sources += configs + [a.etc / "mosquitto" / "certs" / n for n in CERTS] + [a.etc / DYNSEC]
+    for p in sources:
+        print(f"would back up {regular_file(p)} ({p.stat().st_size >> 10} KB)")
+    near = next(d for d in (a.dest, *a.dest.parents) if d.is_dir())
+    check_space(near, a.data_root)
+    print(f"to {a.dest}, keeping {KEEP_DAYS} days. Nothing was written.")
+
+
 def cmd_list(a) -> None:
     for p in archives(a.dest):
         print(f"{p.name}  {p.stat().st_size >> 10} KB")
@@ -405,6 +420,7 @@ def main(argv=None) -> int:
     sub = p.add_subparsers(dest="cmd", required=True)
     for name, fn in (("run", cmd_run), ("backup", cmd_backup), ("restore-test", cmd_restore_test), ("list", cmd_list)):
         sub.add_parser(name).set_defaults(fn=fn)
+    sub.add_parser("plan").set_defaults(fn=cmd_plan)
     x = sub.add_parser("export")
     x.add_argument("--to", required=True)
     x.add_argument("--owner")
@@ -413,9 +429,12 @@ def main(argv=None) -> int:
     a = p.parse_args(argv)
     os.umask(0o077)
     try:
-        private_dir(a.dest)
-        with lock(a.dest):
+        if a.fn is cmd_plan:                    # creates nothing, so it takes no lock either
             a.fn(a)
+        else:
+            private_dir(a.dest)
+            with lock(a.dest):
+                a.fn(a)
     except BackupError as e:
         say(f"FAILED: {e}", 3)
         return 1
