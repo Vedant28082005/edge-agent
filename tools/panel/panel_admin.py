@@ -24,6 +24,12 @@ IDLE_LOCK_S = 60.0
 ADMIN_USER, PANEL_USER = "panel-admin", "panel"
 PAGE = 5                         # rows on the screen
 BIG_W, SMALL_W, TITLE_W = 25, 38, 16
+# Health colours, the same as the dashboard's System page. Disk: amber from WARN_PCT, red from CRITICAL_PCT (the names
+# and values of gateway/ops.py). Last backup: amber above BACKUP_WARN_H hours, red above BACKUP_CRITICAL_H.
+# These are copies: the gateway should eventually send the level (ok / warning / critical) with each value, so that
+# the panel and the dashboard stop keeping their own limits.
+WARN_PCT, CRITICAL_PCT = 80, 90
+BACKUP_WARN_H, BACKUP_CRITICAL_H = 26, 50
 ACTIVITY_N = 10
 
 
@@ -568,7 +574,8 @@ class AdminUI:
         j = j if isinstance(j, dict) else {}
 
         def line(label, ok, text):
-            return row("s", f"{label:<14} {text}", {True: "g", False: "r"}.get(ok, "d"), label)
+            color = ok if ok in ("g", "o", "r") else {True: "g", False: "r"}.get(ok, "d")
+            return row("s", f"{label:<14} {text}", color, label)
 
         rows = [line(clean(n.get("name"), 14), n.get("up") is True, "UP" if n.get("up") is True else "DOWN")
                 for n in j.get("nodes") or [] if isinstance(n, dict)]
@@ -608,10 +615,12 @@ class AdminUI:
         for key, label in (("brain_pct", "Disk brain"), ("vlmpi_pct", "Disk vlmpi")):
             pct = get("disk", key)
             if pct is not None:
-                rows.append(line(label, pct < 85, f"{pct}% used"))
+                color = "r" if pct >= CRITICAL_PCT else "o" if pct >= WARN_PCT else "g"
+                rows.append(line(label, color, f"{pct}% used"))
         if isinstance(a.get("backup"), dict):
             age = get("backup", "age_hours")
-            rows.append(line("Backup", None if age is None else age < 36, "none yet" if age is None else f"{age:.0f} h ago"))
+            color = "o" if age is None or BACKUP_WARN_H < age <= BACKUP_CRITICAL_H else "g" if age <= BACKUP_WARN_H else "r"
+            rows.append(line("Backup", color, "none yet" if age is None else f"{age:.0f} h ago"))
         size = get("db", "bytes")
         if size is not None:
             rows.append(line("Database", None, f"{size / 1e6:.1f} MB, WAL {(get('db', 'wal_bytes') or 0) / 1e6:.1f}"))

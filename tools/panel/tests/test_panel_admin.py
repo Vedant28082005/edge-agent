@@ -1,6 +1,7 @@
 """The Admin tab: PIN, lockout, auto-lock, token drop, the screens and their actions, and the two setup commands."""
 import logging
 import secrets
+from pathlib import Path
 
 import pytest
 
@@ -373,6 +374,54 @@ def test_health_with_the_3_1_0_fields(rig, gw):
     rig.tap("System health")
     for text in ("OK, 850 ms", "3 of 4 online", "41% used", "none yet", "12.0 MB"):
         rig.row(text)
+
+
+# ---- health colours ----
+REPO = Path(__file__).resolve().parents[3]
+GATEWAY_OPS = REPO / "services" / "gateway" / "gateway" / "ops.py"
+DASHBOARD = REPO / "dashboard" / "src" / "views" / "System.tsx"
+
+
+def colour(group, **values):
+    """The colour of the single row that one health group gives: g green, o amber, r red."""
+    rows = pa.AdminUI._health_admin({group: values}, lambda label, ok, text: ok)
+    assert len(rows) == 1
+    return rows[0]
+
+
+def test_health_limits_are_pinned():
+    assert (pa.WARN_PCT, pa.CRITICAL_PCT, pa.BACKUP_WARN_H, pa.BACKUP_CRITICAL_H) == (80, 90, 26, 50)
+
+
+@pytest.mark.skipif(not GATEWAY_OPS.is_file(), reason="this checkout has no gateway/ops.py (before v27)")
+def test_disk_limits_are_the_gateways():
+    assert f"\nWARN_PCT, CRITICAL_PCT = {pa.WARN_PCT}, {pa.CRITICAL_PCT}\n" in GATEWAY_OPS.read_text(encoding="utf-8")
+
+
+@pytest.mark.skipif(not DASHBOARD.is_file(), reason="this checkout has no dashboard System page (before v27)")
+def test_limits_are_the_dashboards():
+    text = DASHBOARD.read_text(encoding="utf-8")
+    assert f"DISK_WARN = {pa.WARN_PCT}, DISK_CRITICAL = {pa.CRITICAL_PCT}" in text
+    assert f'h <= {pa.BACKUP_WARN_H} ? "ok" : h <= {pa.BACKUP_CRITICAL_H} ? "warn" : "risk"' in text
+
+
+@pytest.mark.parametrize("pct,want", [(0, "g"), (79, "g"), (80, "o"), (89, "o"), (90, "r"), (100, "r")])
+def test_disk_colour(pct, want):
+    assert colour("disk", brain_pct=pct) == colour("disk", vlmpi_pct=pct) == want
+
+
+@pytest.mark.parametrize("age,want", [(0, "g"), (26, "g"), (26.1, "o"), (50, "o"), (50.1, "r"), (None, "o")])
+def test_backup_colour(age, want):
+    assert colour("backup", age_hours=age) == want
+
+
+def test_amber_reaches_the_panel(rig, gw):
+    gw.health["admin"] = {"disk": {"brain_pct": 82, "vlmpi_pct": 93}, "backup": {"age_hours": 30}}
+    rig.unlock()
+    rig.tap("System health")
+    for text, want in (("Disk brain", "so"), ("Disk vlmpi", "sr"), ("Backup", "so")):
+        slot = rig.row(text)
+        assert rig.uno.admin_rows[slot][0] == want
 
 
 @pytest.mark.parametrize("odd", [None, [], "x", {"llm": 3}, {"backup": {"age_hours": "old"}}, {"nodes": {"stale": 5}}])
