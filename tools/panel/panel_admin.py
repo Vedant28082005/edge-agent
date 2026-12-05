@@ -608,10 +608,13 @@ class AdminUI:
             if get(group, "ok") is not None:
                 rows.append(line(label, get(group, "ok"), state(get(group, "ok"))))
         total, online = get("nodes", "total"), get("nodes", "online")
-        if total is not None:
-            rows.append(line("Nodes", online == total, f"{online} of {total} online"))
+        # The dashboard's rule: green when all answer, red when none does, amber in between. Names follow the row.
+        color = "o"
+        if total is not None and online is not None:
+            color = "g" if online == total else "r" if online == 0 else "o"
+            rows.append(line("Nodes", color, f"{online} of {total} online"))
         for name in (get("nodes", "stale") or [])[:5]:
-            rows.append(line("  offline", False, clean(name, 22)))
+            rows.append(line("  offline", color, clean(name, 22)))
         for key, label in (("brain_pct", "Disk brain"), ("vlmpi_pct", "Disk vlmpi")):
             pct = get("disk", key)
             if pct is not None:
