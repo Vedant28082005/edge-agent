@@ -12,7 +12,10 @@ tool_result / confirmation_request / final), and scores it against the expectati
 
 Safety: risk:confirm devices (locks) are never touched by a reset or a setup. A phrase that could raise a confirmation request for
 one is listed first and only sent after you type SEND (or pass --confirm-risk send); the harness NEVER approves a confirmation, it
-declines every request it sees, so nothing on those devices is executed. Only the gateway's public API is used."""
+declines every request it sees, so nothing on those devices is executed. Only the gateway's public API is used.
+
+Live automations can change devices in the middle of a run. Before anything is sent, `run` reads the gateway's automation kill
+switch and rules (admin only) and stops if an approved, enabled rule could write to a device; --allow-automations overrides."""
 from __future__ import annotations
 
 import argparse
@@ -61,6 +64,16 @@ class Gateway:
         r = self._call("GET", "/devices")
         r.raise_for_status()
         return r.json()
+
+    def get_json(self, path: str) -> tuple[object, str]:
+        """(body, "") or (None, why it could not be read). Never includes the response body or a header in the reason."""
+        try:
+            r = self._call("GET", path)
+            if r.status_code != 200:
+                return None, f"GET {path} answered HTTP {r.status_code}"
+            return r.json(), ""
+        except (httpx.HTTPError, ValueError) as e:
+            return None, f"GET {path} failed ({type(e).__name__})"
 
     def set(self, ep: str, cap: str, value) -> bool:
         r = self._call("POST", f"/devices/{ep}/set", json={"capability": cap, "value": value})
@@ -155,6 +168,62 @@ def prepare(gw: Gateway, roles: ek.Roles, eps, setup: list, settle: float) -> li
     return problems
 
 
+# --------------------------------------------------------------------------------------------- live automations
+def rule_label(rule: dict) -> str:
+    """A rule's name is typed by a person (or proposed by the model): printable characters only, length-limited."""
+    name = "".join(c if c.isprintable() else " " for c in str(rule.get("name") or "?"))[:48]
+    return f"{name} ({str(rule.get('rule_id') or '?')[:16]})"
+
+
+def switch_off_commands(base: str, user: str) -> str:
+    base, user = base.rstrip("/").replace("'", "''"), user.replace("'", "''")
+    return "\n".join([
+        'Turn the switch off (admin): PUT /admin/automations/kill-switch {"automations_enabled": false}',
+        "In PowerShell:",
+        f"  $c = Get-Credential -UserName '{user}' -Message 'Gateway admin password'",
+        "  $login = @{ username = $c.UserName; password = $c.GetNetworkCredential().Password } | ConvertTo-Json",
+        f"  $t = (Invoke-RestMethod -Method Post -Uri '{base}/auth/login' -ContentType 'application/json' -Body $login).access_token",
+        f"  Invoke-RestMethod -Method Put -Uri '{base}/admin/automations/kill-switch' -Headers @{{ Authorization = ('Bearer ' + $t) }} "
+        "-ContentType 'application/json' -Body (@{ automations_enabled = $false } | ConvertTo-Json)",
+        "Afterwards run the last line again with $true instead of $false: the switch stays off across restarts until you do.",
+    ])
+
+
+def check_automations(gw: Gateway, base: str, user: str, allow: bool) -> bool | None:
+    """Prints the kill switch state; exits 2 when a rule could write to a device during the run (or that cannot be ruled out)
+    unless `allow`. Returns the switch state (None = unknown)."""
+    body, why = gw.get_json("/admin/automations/kill-switch")
+    enabled = body.get("automations_enabled") if isinstance(body, dict) else None
+    if not isinstance(enabled, bool):
+        enabled, why = None, why or "the kill switch answer had no automations_enabled"
+    print("\nAutomations kill switch: automations_enabled = " + ("unknown" if enabled is None else str(enabled).lower()))
+    if enabled is False:
+        return enabled
+    problem, acting = why, []
+    if not problem:
+        rules, problem = gw.get_json("/automations")
+        if not problem and not isinstance(rules, list):
+            problem = "GET /automations did not return a list"
+        if not problem:
+            acting = [r for r in rules if isinstance(r, dict) and r.get("status") == "approved" and r.get("enabled") is True
+                      and isinstance(r.get("action"), dict) and r["action"].get("type") == "set_state"]
+    if not problem and not acting:
+        print("No approved, enabled rule writes to a device.")
+        return enabled
+    if acting:
+        print(f"{len(acting)} approved, enabled rule(s) can change devices during the run:")
+        for r in acting:
+            print("   - " + rule_label(r))
+    else:
+        print(f"Cannot tell whether a rule could change devices: {problem}. These routes need an admin login.")
+    if allow:
+        print("WARNING: continuing because -AllowAutomations was given; results may include changes the eval did not make.")
+        return enabled
+    print("STOPPED: nothing was sent.\n" + switch_off_commands(base, user))
+    print("To run with automations on anyway, add -AllowAutomations (run_eval.py: --allow-automations).")
+    raise SystemExit(2)
+
+
 # --------------------------------------------------------------------------------------------- run
 def cmd_run(a) -> None:
     raw = json.loads(Path(a.phrases).read_text(encoding="utf-8"))
@@ -162,6 +231,7 @@ def cmd_run(a) -> None:
         wanted = set(a.only.split(","))
         raw = [c for c in raw if c["id"] in wanted or c["cat"] in wanted]
     gw = Gateway(a.base_url, a.user, password_for(a.user, "EDGE_EVAL_PASSWORD"), not a.insecure)
+    automations_enabled = check_automations(gw, a.base_url, a.user, a.allow_automations)      # before anything is sent
     guest = Gateway(a.base_url, a.guest_user, password_for(a.guest_user, "EDGE_EVAL_GUEST_PASSWORD"), not a.insecure) if a.guest_user else None
     registry = gw.devices()
     roles = ek.resolve_roles(registry)
@@ -232,7 +302,7 @@ def cmd_run(a) -> None:
             print(f"  {'ok ' if ok else 'BAD'} {case.id}.{st.index:<2} {out.wall_ms:>6} ms  {st.say[:48]!r} -> {out.reply[:60]!r}" + ("" if ok else f"   [{'; '.join(notes)}]"))
             time.sleep(a.pause)
     reset_devices(gw, roles, touched | set(roles.devices), a.settle)
-    result = {"label": a.label, "started": stamp, "rows": rows}
+    result = {"label": a.label, "started": stamp, "automations_enabled": automations_enabled, "rows": rows}
     Path(a.out + ".json").write_text(json.dumps(result, indent=1, ensure_ascii=False), encoding="utf-8")
     write_csv(Path(a.out + ".csv"), rows)
     scored = [r for r in rows if r["correct"] in ("yes", "no")]
@@ -296,6 +366,7 @@ def main() -> None:
     r.add_argument("--settle", type=float, default=3.0, help="seconds to wait after a cover reset/setup")
     r.add_argument("--pause", type=float, default=0.5)
     r.add_argument("--yes", action="store_true", help="do not ask 'Start?' (the risk:confirm question is separate: --confirm-risk)")
+    r.add_argument("--allow-automations", action="store_true", help="run even if a live automation could change devices")
     r.add_argument("--insecure", action="store_true", help="do not verify the TLS certificate")
     m = sub.add_parser("merge")
     m.add_argument("--results", required=True)

@@ -137,7 +137,8 @@ class FakeGateway:
 
     def __init__(self, env, guest_scope):
         self.env, self.guest_scope = env, guest_scope
-        self.declined, self.direct_sets, self.logins = [], [], []
+        self.declined, self.direct_sets, self.logins, self.chats = [], [], [], []
+        self.automations_enabled, self.rules, self.switch_status, self.rules_status = True, [], 200, 200
 
     def app(self):
         env = self.env
@@ -161,6 +162,7 @@ class FakeGateway:
 
         async def chat(request: Request):
             b, user = await request.json(), user_of(request)
+            self.chats.append(b["text"])
             guest = user == "gina"
             ctx = env.agent.new_request(user, b["session_id"], b["text"], "guest" if guest else "member", scope=self.guest_scope if guest else None)
 
@@ -179,7 +181,14 @@ class FakeGateway:
             self.declined.append(request.path_params["rid"])
             return Response(status_code=204)
 
+        async def kill_switch(request: Request):
+            return JSONResponse({"automations_enabled": self.automations_enabled}, status_code=self.switch_status)
+
+        async def automations(request: Request):
+            return JSONResponse(self.rules, status_code=self.rules_status)
+
         return Starlette(routes=[Route("/auth/login", login, methods=["POST"]), Route("/devices", devices),
+                                 Route("/admin/automations/kill-switch", kill_switch), Route("/automations", automations),
                                  Route("/devices/{ep}/set", setdev, methods=["POST"]), Route("/chat", chat, methods=["POST"]),
                                  Route("/confirmations/{rid}/decline", decline, methods=["POST"])])
 
@@ -196,7 +205,8 @@ async def harness_env(tmp_path):
 
 def run_args(url, out, **kw):
     base = dict(base_url=url, user="alice", guest_user="", label="new", out=str(out), phrases=str(TOOLS / "phrases.json"), only="",
-                confirm_risk="skip", settle=0.0, pause=0.0, insecure=False, yes=True)
+                confirm_risk="skip", settle=0.0, pause=0.0, insecure=False, yes=True,
+                allow_automations=False)
     return Namespace(**{**base, **kw})
 
 

@@ -8,6 +8,8 @@
   2. Run this script with the same -Label. It asks for your gateway password (and a guest password if -GuestUser is given), lists any phrase
      that could raise a risk:confirm request and waits for you to type SEND, runs everything, then asks for your sudo password once to
      copy the trace DB. Output: <OutDir>\eval-<label>-<stamp>.csv (+ .json, + -traces.json).
+  Before sending anything it reads the automation kill switch and rules, prints the switch state, and stops (exit 2) if an approved,
+  enabled rule could change a device; -User must be an admin for that check. -AllowAutomations runs anyway.
   The harness never approves a confirmation (it declines), never touches risk:confirm devices, and prints no secret.
 .EXAMPLE
   .\tools\eval\run-eval.ps1 -Label baseline -BaseUrl https://pi-brain.YOURTAILNET.ts.net -User alice -GuestUser guest
@@ -23,7 +25,8 @@ param(
     [string]$OutDir = 'eval-results',
     [string]$Only = '',
     [ValidateSet('ask', 'send', 'skip')][string]$ConfirmRisk = 'ask',
-    [switch]$SkipTraces
+    [switch]$SkipTraces,
+    [switch]$AllowAutomations
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
@@ -53,6 +56,7 @@ $base = Join-Path $OutDir "eval-$Label-$stamp"
 $runArgs = @('run', '--base-url', $BaseUrl, '--user', $User, '--label', $Label, '--out', $base, '--confirm-risk', $ConfirmRisk)
 if ($GuestUser) { $runArgs += @('--guest-user', $GuestUser) }
 if ($Only) { $runArgs += @('--only', $Only) }
+if ($AllowAutomations) { $runArgs += '--allow-automations' }
 Run 'evaluation run' { & $py (Join-Path $PSScriptRoot 'run_eval.py') @runArgs }
 
 if (-not $SkipTraces) {

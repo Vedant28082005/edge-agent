@@ -21,6 +21,10 @@ correct, wrong_device, latency_ms, server_latency_ms, prompt_eval_tokens, cache_
   included. Without such a light the cases that need it are `skip` (`ambiguous registry`); a case writing a capability the chosen
   light lacks (brightness) is skipped too. **risk:confirm devices (locks) are never touched.** A phrase that could raise a
   confirmation request for one is listed and only sent after you type `SEND`; the harness **declines** every confirmation request, never approves.
+* **Live automations stop the run.** Before anything is sent the harness reads `GET /admin/automations/kill-switch` and
+  `GET /automations`, prints the switch state, and exits with code 2 if the switch is on and an approved, enabled rule has a
+  `set_state` action; it names the rules and prints the commands that turn the switch off. `-User` must be an admin: if the
+  state cannot be read the run stops too. `-AllowAutomations` runs anyway. Rules added while a run is in progress are not seen.
 * Credentials: a password prompt (or `EDGE_EVAL_PASSWORD` / `EDGE_EVAL_GUEST_PASSWORD` for an unattended run). Nothing is stored or printed.
 
 ## The three configurations
