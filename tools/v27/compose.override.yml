@@ -1,0 +1,9 @@
+# NOT FINAL: v27 is one release with agent:v27 and gateway:v27. Change the agent line to :v27 when the branch
+# reliability-agent is merged into main; deploy/runbooks/v27.md step 0 stops until then.
+# Copied over ~/edge-agent/deploy/compose.override.yml on the brain; EDGE_TAG=v24 keeps device-hub on :v24. To go back,
+# restore the saved compose.override.yml.pre-v27. Delete the override before any later release that moves all services.
+services:
+  agent:
+    image: edge-agent/agent:v26
+  gateway:
+    image: edge-agent/gateway:v27

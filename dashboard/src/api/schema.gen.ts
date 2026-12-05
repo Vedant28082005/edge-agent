@@ -480,6 +480,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        /**
+         * @description `nodes` (the four services) is what every role gets. 3.1.0: role `admin` also gets `admin`; it is absent for members
+         *     and guests. A value the gateway cannot establish is null, never a guess.
+         */
         get: operations["systemHealth"];
         put?: never;
         post?: never;
@@ -1342,7 +1346,7 @@ export interface components {
          * @description Closed. Clients treat an unknown value as `info`, so a later level is not breaking.
          * @enum {string}
          */
-        NotificationLevel: "info" | "warning" | "action_blocked" | "rule_proposed" | "rule_broken" | "rule_limit" | "kill_switch";
+        NotificationLevel: "info" | "warning" | "action_blocked" | "rule_proposed" | "rule_broken" | "rule_limit" | "kill_switch" | "critical";
         Notification: components["schemas"]["NotificationFields"];
         /**
          * @description A persisted notification. `text` is server-built or the rule's own `notify` text (at most 500 chars), displayed as plain text,
@@ -1498,6 +1502,7 @@ export interface components {
             disabled?: boolean;
         };
         SystemHealth: {
+            admin?: components["schemas"]["SystemHealthAdmin"];
             nodes?: {
                 name?: string;
                 up?: boolean;
@@ -1505,6 +1510,47 @@ export interface components {
                 temp_c?: number;
                 queue_depth?: number;
             }[];
+        };
+        /** @description 3.1.0, role admin only. */
+        SystemHealthAdmin: {
+            /** @description From the agent's `GET /v1/health`: `llm_check` (agent-internal 1.4.0), else the `llm` word with no latency. `latency_ms` is the time of llama-server's health check, not of an answer */
+            llm: {
+                ok: boolean | null;
+                latency_ms: number | null;
+            };
+            /** @description The agent's database, from its `GET /v1/health`; null while the agent does not report it */
+            db: {
+                bytes: number | null;
+                wal_bytes: number | null;
+            };
+            vision: {
+                /** @description false: unreachable or not loaded; null: not set up */
+                ok: boolean | null;
+            };
+            speech: {
+                /** @description false: unreachable or not loaded; null: not set up */
+                ok: boolean | null;
+            };
+            /** @description Approved nodes; null counts when device-hub does not answer */
+            nodes: {
+                total: number | null;
+                online: number | null;
+                /** @description Offline approved nodes, named by their admin-set endpoint names (node id when there is none) */
+                stale: string[];
+            };
+            disk: {
+                /** @description null: no measurement in the last 2 hours */
+                brain_pct: number | null;
+                vlmpi_pct: number | null;
+            };
+            backup: {
+                last_ok_ts: number | null;
+                age_hours: number | null;
+            };
+            automations: {
+                /** @description The kill switch (`/admin/automations/kill-switch`) */
+                enabled: boolean;
+            };
         };
     };
     responses: {

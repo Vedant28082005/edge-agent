@@ -17,6 +17,7 @@ from .limits import RateLimiter, WsTickets
 from .media import MediaStore
 from .profiles import WifiProfiles
 from .security import SECRETS, Jwt, install_log_redaction, load_or_create_key
+from .ops import Ops, run_ops
 from .upstream import AgentClient, HubClient, JsonClient, read_secret_file
 
 log = logging.getLogger("gateway")
@@ -53,6 +54,7 @@ class Ctx:
         if self.agent_push:
             self.tasks.append(asyncio.create_task(run_agent_subscriber(self.agent, self.bc, self.confirm, self.stop, retry_s, self.actions)))
         self.tasks.append(asyncio.create_task(self._sweeper(self.stop)))
+        self.tasks.append(asyncio.create_task(run_ops(Ops(self), self.stop)))
 
     async def _sweeper(self, stop: asyncio.Event) -> None:
         """Expired confirmation requests: tell the agent and the user (agent-events.md, 'declined and expired are delivered too')."""

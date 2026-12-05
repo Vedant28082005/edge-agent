@@ -326,7 +326,9 @@ class FakeAgent:
 
         @app.get("/v1/health")
         async def health():
-            return {"ok": True, "llm": "mock", "hub": "mock"}
+            return {"ok": True, "llm": "mock", "hub": "mock",                      # agent-internal 1.4.0
+                    "llm_check": {"ok": True, "latency_ms": 3, "checked_at": 1_700_000_000},
+                    "db": {"bytes": 1048576, "wal_bytes": 4096, "rows_traces": 12, "rows_messages": 24}}
 
         @app.post("/v1/chat")
         async def chat(request: Request):
@@ -440,7 +442,8 @@ class FakeVision:
 
         @app.get("/health")
         async def health():
-            return {"mem_available_mb": 1500, "queue_depth": 0, "busy": False, "temp_c": 51.5, "models": ["whisper"]}
+            return {"mem_available_mb": 1500, "queue_depth": 0, "busy": False, "temp_c": 51.5, "disk_used_pct": 42,
+                    "models": [{"name": "qwen3-vl-2b-q4", "loaded": True}, {"name": "whisper-base.en", "loaded": True}]}
 
         @app.post("/v1/stt")
         async def stt(request: Request):

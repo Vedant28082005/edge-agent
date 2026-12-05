@@ -16,7 +16,7 @@ import tarfile
 import tempfile
 
 PEM = re.compile(rb"-----BEGIN [A-Z ]*PRIVATE KEY-----\s+[A-Za-z0-9+/=\r\n]{80,}")
-BAD_NAME = re.compile(r"(^|/)(\.env|[^/]*\.key|[^/]*\.pem|[^/]*\.secret|[^/]*\.password|dynamic-security\.json|id_rsa|id_ed25519)$")
+BAD_NAME = re.compile(r"(^|/)(\.env|[^/]*\.key|[^/]*\.pem|[^/]*\.secret|[^/]*\.password|dynamic-security\.json|id_rsa|id_ed25519|edge-\d{8}-\d{6}\.tar\.gz(\.sha256)?)$|(^|/)edge-backups/")
 ALLOW_NAME = re.compile(r"(^|/)(certifi/cacert\.pem|etc/ssl/certs/[^/]+\.pem|usr/lib/ssl/cert\.pem)$")      # public CA certificates (no private keys)
 LITERAL = re.compile(r"""(?i)\b(password|passwd|secret|token|api[_-]?key)\w*\s*[:=]\s*['"][^'"\s$%{}<>]{12,}['"]""")
 ENVBAD = re.compile(r"(?i)(SECRET|PASSWORD|TOKEN|API_?KEY|PRIVATE)[A-Z_]*=.+")

@@ -1,6 +1,6 @@
 # vision-node (pi-vision, port 8300)
 
-Implements `contracts/openapi/vision-node-internal.yaml` (v2.1.0) **exactly**: `GET /health` (open) and, behind
+Implements `contracts/openapi/vision-node-internal.yaml` (v2.2.0) **exactly**: `GET /health` (open; `?disk=1` adds the disk use for the gateway) and, behind
 `X-Service-Secret`, `POST /v1/vlm/yesno`, `/v1/vlm/short`, `/v1/vlm/json`, `/v1/vlm/snapshot`, `/v1/stt`. The agent is the only
 caller. The node reaches **llama-server (Qwen3-VL-2B + mmproj)** and **whisper.cpp (base.en)** over loopback; clients never do.
 

@@ -31,6 +31,7 @@ from .confirmations import ConfirmError
 from .context import Ctx
 from .media import AUDIO_TYPES, sniff_audio, sniff_image
 from .events import Event
+from .ops import Ops
 from .security import SECRETS, hash_password, new_id, sha256_hex
 from .upstream import UpstreamError
 
@@ -873,7 +874,14 @@ def create_public_app(ctx: Ctx) -> FastAPI:
             return row
         rows = await asyncio.gather(probe("device-hub", ctx.hub), probe("agent", ctx.agent, "/v1/health"),
                                     probe("vision-node", ctx.vision))
-        return {"nodes": [{"name": "gateway", "up": True}, *rows]}
+        out = {"nodes": [{"name": "gateway", "up": True}, *rows]}
+        if u.is_admin:                          # 3.1.0: members and guests get exactly the rows above
+            try:
+                status, listing = await asyncio.wait_for(hub("GET", "/admin/nodes", u), 2.5)
+            except (ApiError, UpstreamError, asyncio.TimeoutError):
+                status, listing = 0, None       # the page must load when device-hub is the thing that is down
+            out["admin"] = await Ops(ctx).admin_health(listing if status == 200 else None)
+        return out
 
     @r.post("/ws/ticket")
     async def ws_ticket(request: Request, u: User = Depends(authed)):

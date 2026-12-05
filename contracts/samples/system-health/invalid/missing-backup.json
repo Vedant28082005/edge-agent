@@ -1,0 +1,50 @@
+{
+  "nodes": [
+    {
+      "name": "gateway",
+      "up": true
+    },
+    {
+      "name": "device-hub",
+      "up": true
+    },
+    {
+      "name": "agent",
+      "up": true
+    },
+    {
+      "name": "vision-node",
+      "up": true
+    }
+  ],
+  "admin": {
+    "llm": {
+      "ok": true,
+      "latency_ms": 840.5
+    },
+    "db": {
+      "bytes": 5242880,
+      "wal_bytes": 32768
+    },
+    "vision": {
+      "ok": true
+    },
+    "speech": {
+      "ok": true
+    },
+    "nodes": {
+      "total": 4,
+      "online": 3,
+      "stale": [
+        "Bedroom fan"
+      ]
+    },
+    "disk": {
+      "brain_pct": 41,
+      "vlmpi_pct": 70
+    },
+    "automations": {
+      "enabled": true
+    }
+  }
+}

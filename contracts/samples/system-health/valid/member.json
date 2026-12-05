@@ -1,0 +1,20 @@
+{
+  "nodes": [
+    {
+      "name": "gateway",
+      "up": true
+    },
+    {
+      "name": "device-hub",
+      "up": true
+    },
+    {
+      "name": "agent",
+      "up": true
+    },
+    {
+      "name": "vision-node",
+      "up": true
+    }
+  ]
+}

@@ -274,10 +274,13 @@ def can_see(user: User, owner: str, rooms) -> bool:
     return user.role == "member" and (owner == user.user_id or in_scope(user, rooms))
 
 
+ADMIN_ONLY = "@admin"                   # a notification owner no user id can equal: admins only (disk warnings)
+
+
 def nt_visible(user: User, owner: str | None, rooms, system_wide: bool) -> bool:
     if user.is_admin:
         return True
-    if user.role != "member":
+    if user.role != "member" or owner == ADMIN_ONLY:
         return False
     return system_wide or can_see(user, owner or "", rooms)
 

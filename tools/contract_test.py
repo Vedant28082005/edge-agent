@@ -80,6 +80,7 @@ OPENAPI_SUITES = {
     "automation-run-page": "AutomationRunPage",
     "automation-kill-switch": "AutomationKillSwitch",
     "notification": "Notification",
+    "system-health": "SystemHealth",
 }
 spec_for_refs = dict(spec)
 # ConsumeResponse = granted or denied
@@ -510,6 +511,7 @@ for _folder, _comp, _api in [
     ("vision-short-params", "VlmShortParams", _vis), ("vision-short-result", "VlmShortResult", _vis),
     ("vision-json-params", "VlmJsonParams", _vis), ("vision-json-result", "VlmJsonResult", _vis),
     ("vision-stt-result", "SttResult", _vis), ("vision-health", "Health", _vis),
+    ("vision-health-disk", "Health", _vis),     # ?disk=1: only the gateway asks; the agent never receives these
     ("vision-snapshot-params", "VlmSnapshotParams", _vis), ("vision-snapshot-result", "VlmSnapshotResult", _vis),
     ("node-error", "Error", _vis),
 ]:

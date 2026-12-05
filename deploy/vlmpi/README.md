@@ -132,7 +132,7 @@ Run the steps in order. Steps 3 to 6 should take under 10 minutes (the provision
    ```powershell
    ssh vlmpi@100.122.169.70 "mv ~/edge-vision/config/vision-node.json.new ~/edge-vision/config/vision-node.json && systemctl --user restart vision-node && sleep 5 && curl -s http://100.122.169.70:8300/health"
    ```
-   `/health` shows `"contract_version":"2.1.0"`.
+   `/health` shows `"contract_version":"2.2.0"` (2.1.0 before the v27 update).
 3. Provision the node from the PC (asks for the admin password; writes git-ignored credentials, prints node id and broker):
    ```powershell
    tools\sim-node\provision-sim.ps1 -NodeId presence-livingroom -GatewayUrl https://<pi-brain gateway url>

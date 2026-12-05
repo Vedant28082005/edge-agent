@@ -28,5 +28,7 @@ export type AutomationOutcome = S["AutomationOutcome"];
 export type AutomationKillSwitch = S["AutomationKillSwitch"];
 export type Notification = S["Notification"];
 export type NotificationLevel = S["NotificationLevel"];
+export type SystemHealth = S["SystemHealth"];
+export type SystemHealthAdmin = S["SystemHealthAdmin"];
 export type NotificationPage = S["NotificationPage"];
 export type Weekday = S["Weekday"];

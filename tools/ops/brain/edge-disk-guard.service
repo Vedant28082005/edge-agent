@@ -1,0 +1,15 @@
+[Unit]
+Description=Edge Home disk guard
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/bin/python3 -I /usr/local/lib/edge-ops/disk_guard.py
+Nice=10
+PrivateNetwork=true
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/edge-agent/gateway
+UMask=0022

@@ -1,4 +1,4 @@
-# Automations (rules engine), contract v2
+# Automations (rules engine), contract v3
 
 A bounded, closed rule layer in the gateway. **No LLM runs at rule time.** Schemas and routes live in `openapi/gateway.yaml` (tag `automations`, `AutomationRule*`, `Notification*`, `/admin/automations/kill-switch`); this file states the invariants. Everything here is a contract: changing a rule field, trigger, action, outcome or notification level needs a version bump (this header, `gateway.yaml` `info.version`) and new samples.
 
@@ -27,7 +27,7 @@ A bounded, closed rule layer in the gateway. **No LLM runs at rule time.** Schem
 
 ## Notifications
 
-`Notification` = `{notification_id (nt_ + 12 hex), ts, level, source, rule_id?, endpoint_id?, text, read?}`. `level` is closed: `info|warning|action_blocked|rule_proposed|rule_broken|rule_limit|kill_switch` (unknown values display as `info`). `source` is `system` or `automation:<rule_id>`. Persisted 30 days, listed by `GET /notifications`, per-user read state via `POST /notifications/read`.
+`Notification` = `{notification_id (nt_ + 12 hex), ts, level, source, rule_id?, endpoint_id?, text, read?}`. `level` is closed: `info|warning|action_blocked|rule_proposed|rule_broken|rule_limit|kill_switch|critical` (unknown values display as `info`). `warning` and `critical` with source `system` are also the gateway's disk warnings (80% and 90% full, at most one per level per day), which only admins see. `source` is `system` or `automation:<rule_id>`. Persisted 30 days, listed by `GET /notifications`, per-user read state via `POST /notifications/read`.
 
 Live delivery: WebSocket `automation_notification` (the same object without `read`) and `automations_changed {rule_id|null, change, automations_enabled?}` (no rule content; refetch). The legacy `notification {level, text}` message stays for non-automation use. There is no new SSE stream: the dashboard uses `/ws`. The `action_blocked` example in `agent-events.md` is now emitted as `automation_notification`.
 

@@ -346,6 +346,10 @@ class VisionApp:
         }
         if self.mock:
             body["mock"] = True
+        if request.query_params.get("disk") == "1":        # 2.2.0, on request only: the agent validates a closed body
+            pct = self.sys.disk_used_pct()
+            if pct is not None:
+                body["disk_used_pct"] = pct
         if not self.contract.valid("Health", body):
             return self._reply(500, ApiError("model_error").body())
         return self._reply(200, body)

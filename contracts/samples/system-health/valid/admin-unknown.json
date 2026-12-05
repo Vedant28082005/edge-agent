@@ -1,0 +1,52 @@
+{
+  "nodes": [
+    {
+      "name": "gateway",
+      "up": true
+    },
+    {
+      "name": "device-hub",
+      "up": true
+    },
+    {
+      "name": "agent",
+      "up": true
+    },
+    {
+      "name": "vision-node",
+      "up": true
+    }
+  ],
+  "admin": {
+    "llm": {
+      "ok": null,
+      "latency_ms": null
+    },
+    "db": {
+      "bytes": null,
+      "wal_bytes": null
+    },
+    "vision": {
+      "ok": false
+    },
+    "speech": {
+      "ok": null
+    },
+    "nodes": {
+      "total": null,
+      "online": null,
+      "stale": []
+    },
+    "disk": {
+      "brain_pct": null,
+      "vlmpi_pct": null
+    },
+    "backup": {
+      "last_ok_ts": null,
+      "age_hours": null
+    },
+    "automations": {
+      "enabled": false
+    }
+  }
+}

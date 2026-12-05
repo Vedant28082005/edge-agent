@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily Edge Home backup
+
+[Timer]
+OnCalendar=*-*-* 03:20:00
+RandomizedDelaySec=15min
+# a brain that was off at 03:20 backs up after it starts
+Persistent=true
+
+[Install]
+WantedBy=timers.target

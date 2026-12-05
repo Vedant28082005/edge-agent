@@ -1,0 +1,9 @@
+[Unit]
+Description=Clear the apt and pip caches
+
+[Service]
+Type=oneshot
+# @USER@ is filled in by install.sh
+ExecStart=/bin/sh /usr/local/lib/edge-ops/edge-cache-clean.sh @USER@
+Nice=10
+IOSchedulingClass=idle

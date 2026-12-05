@@ -1,4 +1,4 @@
-import type { Endpoint, Role, TokenPair } from "../api/types";
+import type { Endpoint, Role, SystemHealth, SystemHealthAdmin, TokenPair } from "../api/types";
 import { route } from "./contract";
 
 export const tokens = (role: Role = "admin"): TokenPair => ({ access_token: "test-access", refresh_token: "test-refresh", role });
@@ -27,10 +27,21 @@ export const thermo: Endpoint = {
   state: { temperature: 21.5 },
 };
 
+export const healthAdmin: SystemHealthAdmin = {
+  llm: { ok: true, latency_ms: 840 }, db: { bytes: 5_242_880, wal_bytes: 32_768 }, vision: { ok: true }, speech: { ok: true },
+  nodes: { total: 4, online: 4, stale: [] }, disk: { brain_pct: 41, vlmpi_pct: 70 }, backup: { last_ok_ts: 1_767_225_600, age_hours: 6.2 },
+  automations: { enabled: true },
+};
+export const systemHealth = (admin?: SystemHealthAdmin): SystemHealth => ({
+  nodes: ["gateway", "device-hub", "agent", "vision-node"].map((name) => ({ name, up: true })),
+  ...(admin ? { admin } : {}),
+});
+
 export const baseRoutes = (role: Role = "admin", eps: Endpoint[] = [lamp, blind, door, thermo]) => [
   route("post", "/auth/login", () => ({ json: tokens(role) })),
   route("post", "/auth/refresh", () => ({ json: tokens(role) })),
   route("get", "/devices", () => ({ json: eps })),
+  route("get", "/system/health", () => ({ json: systemHealth(role === "admin" ? healthAdmin : undefined) })),
   route("get", "/notifications", () => ({ json: { items: [], next_cursor: null } })),
   route("post", "/ws/ticket", () => ({ json: { ticket: "A".repeat(43), expires_in_s: 30 } })),
 ];
