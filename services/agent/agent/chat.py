@@ -174,6 +174,10 @@ class ChatService:
         self._convo: OrderedDict[tuple[str, str], dict] = OrderedDict()    # (S15) (user, session) -> what "it" refers to
         self._max_active = 1 + max_queued_turns
 
+    def idle(self) -> bool:
+        """No chat turn is running right now (the retention task only works then)."""
+        return self._active == 0
+
     def busy(self) -> bool:
         return self._active >= self._max_active
 

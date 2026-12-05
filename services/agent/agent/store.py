@@ -209,6 +209,34 @@ class Store:
             rows = self._q("SELECT * FROM turn_traces WHERE user_id=? ORDER BY id DESC LIMIT ?", (user_id, limit))
         return [{**dict(r), "detail": json.loads(r["detail"])} for r in rows]
 
+    # ------------------------------------------------------------------------------------------ retention
+    def prune_batch(self, *, cutoff: float, max_messages: int, max_traces: int, batch: int) -> dict[str, int]:
+        """One small step: delete at most `batch` rows per table that are older than `cutoff` or over the row cap (oldest
+        first). DELETEs on messages, summaries and turn_traces only. Returns rows deleted per table; all zero = done."""
+        done = {}
+        for table, cap in (("messages", max_messages), ("turn_traces", max_traces)):
+            n = self._delete(f"DELETE FROM {table} WHERE id IN (SELECT id FROM {table} WHERE ts<? ORDER BY id LIMIT ?)",
+                             (cutoff, batch))
+            over = self._q(f"SELECT COUNT(*) AS n FROM {table}")[0]["n"] - cap
+            if over > 0 and n < batch:
+                n += self._delete(f"DELETE FROM {table} WHERE id IN (SELECT id FROM {table} ORDER BY id LIMIT ?)",
+                                  (min(over, batch - n),))
+            done[table] = n
+        # a summary is chat history too: it goes once it is old and its session has no recent message, or over the cap
+        n = self._delete("DELETE FROM summaries WHERE rowid IN (SELECT s.rowid FROM summaries s WHERE s.ts<? AND NOT EXISTS("
+                         "SELECT 1 FROM messages m WHERE m.user_id=s.user_id AND m.session_id=s.session_id AND m.ts>=?) LIMIT ?)",
+                         (cutoff, cutoff, batch))
+        over = self._q("SELECT COUNT(*) AS n FROM summaries")[0]["n"] - max_messages
+        if over > 0 and n < batch:
+            n += self._delete("DELETE FROM summaries WHERE rowid IN (SELECT rowid FROM summaries ORDER BY ts LIMIT ?)",
+                              (min(over, batch - n),))
+        done["summaries"] = n
+        return done
+
+    def _delete(self, sql: str, args: tuple) -> int:
+        with self._lock:
+            return max(0, self._db.execute(sql, args).rowcount)
+
     # ------------------------------------------------------------------------------------------ rules (empty in v1)
     def enabled_rules(self) -> list[dict]:
         out = []

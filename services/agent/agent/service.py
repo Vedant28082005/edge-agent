@@ -25,6 +25,7 @@ from .planner import Planner
 from .policy import Trigger
 from .prompt import PromptBuilder
 from .reqctx import Budget, ReqCtx
+from .retention import retention_settings
 from .scope import NOTHING, UNRESTRICTED, Scope
 from .sched.config import SchedConfig
 from .sched.grammar import make_backend
@@ -39,6 +40,8 @@ from .views import ScopedViews
 log = logging.getLogger("agent")
 
 RETRY_BASE_S, RETRY_MAX_S = 1.0, 30.0      # backoff for the hub registry and the prefix warm-up (neither ever gives up)
+PRUNE_FIRST_DELAY_S = 300.0                # after start: lets the clock sync (a Pi has no battery clock by default)
+PRUNE_PAUSE_S, PRUNE_BUSY_WAIT_S = 0.1, 2.0     # between batches; while a chat turn is running
 SCOPE_MEMORY_S = 1800.0      # how long a user's last chat scope may serve an approved Retry the agent never saw
 
 
@@ -49,7 +52,10 @@ class Agent:
         self.metrics = Metrics()
         self.ring = EventRing()
         self.notifier = notifier or RingNotifier(self.ring)
-        self.store = store or Store(cfg.db_path)
+        self.retention = retention_settings(cfg.retention)
+        self.store = store or Store(cfg.db_path, trace_cap=self.retention["max_traces"])
+        self._prune_task: asyncio.Task | None = None
+        self.prune_first_delay_s, self.prune_pause_s, self.prune_busy_wait_s = PRUNE_FIRST_DELAY_S, PRUNE_PAUSE_S, PRUNE_BUSY_WAIT_S
         self._bg: set[asyncio.Task] = set()
         self.mock = False
         self.node_clients: list = []
@@ -191,9 +197,39 @@ class Agent:
                 self._retry_registry()
         if self.stream:
             self.stream.start()
+        self._start_pruning()
         if self.node_clients and self._health_task is None:
             self._health_task = asyncio.get_running_loop().create_task(
                 health_poll_loop(self.node_clients, self.sched.router.avail))
+
+    # ------------------------------------------------------------------------------------------ retention
+    def _start_pruning(self) -> None:
+        if self.retention["enabled"]:
+            self._prune_task = asyncio.get_running_loop().create_task(self._prune_loop())   # not in _bg: it never ends
+
+    async def _prune_loop(self) -> None:
+        await asyncio.sleep(self.prune_first_delay_s)
+        while True:
+            try:
+                done = await self.prune_once()
+                if any(done.values()):
+                    log.info("retention: deleted %s", ", ".join(f"{n} {t}" for t, n in done.items() if n))
+            except Exception:
+                log.exception("retention prune failed")
+            await asyncio.sleep(self.retention["interval_s"])
+
+    async def prune_once(self) -> dict[str, int]:
+        """Batches until nothing is left to prune, never while a chat turn is running."""
+        r, total = self.retention, {}
+        while True:
+            while self.chat is not None and not self.chat.idle():
+                await asyncio.sleep(self.prune_busy_wait_s)
+            done = self.store.prune_batch(cutoff=time.time() - r["days"] * 86400, max_messages=r["max_messages"],
+                                          max_traces=r["max_traces"], batch=r["batch"])
+            total = {t: total.get(t, 0) + n for t, n in done.items()}
+            if not any(done.values()):
+                return total
+            await asyncio.sleep(self.prune_pause_s)
 
     async def _load_registry(self) -> None:
         """Read the registry from the hub; HubUnavailable unless this process really holds it afterwards."""
@@ -230,7 +266,7 @@ class Agent:
             delay = min(self.retry_max_s, delay * 2)
 
     async def stop(self) -> None:
-        for t in (self._connect_task, self._warm_task):
+        for t in (self._connect_task, self._warm_task, self._prune_task):
             if t is not None and not t.done():
                 t.cancel()
                 await asyncio.wait({t}, timeout=1.0)

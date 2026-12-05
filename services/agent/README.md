@@ -101,6 +101,26 @@ Ablation: `fast_path`, `router`, `constrained_decoding`, `prefix_cache` in `sche
 latency per ablation): `.	oolsench-sched.ps1`. Real constrained-decoding gate: `EDGE_TEST_GGUF` + `tests/test_llama_real.py`
 (both backends; **not run**).
 
+## Database growth and retention (`agent.sqlite`)
+
+What grows: `turn_traces` (one row per turn), `messages` (two per turn; guests are never stored), `summaries` (one per session,
+only without `generated_prompt`) and `action_log` (one per tool call). Eval runs have no table of their own: they add ordinary
+rows to these. Measured on the PC, 580 turns of the eval phrases with the scripted model [measured, PC]: 1.0 MB file; per row
+about 1.2 KB per trace, 170 B per message, 370 B per action. Trace details dumped from the Pi average 1.2 KB [measured, Pi].
+The WAL file stayed at 4.1 MB [measured, PC].
+
+A background task prunes chat history (`messages`, `summaries`) and `turn_traces`: first 5 minutes after start, then hourly, in
+batches of 200 rows, only while no chat turn is running. On a database at both caps a batch took 1.7 ms median, 19 ms worst
+[measured, PC]. Optional `agent.json` block (defaults shown):
+
+```json
+"retention": {"enabled": true, "days": 30, "max_messages": 20000, "max_traces": 5000, "batch": 200, "interval_s": 3600}
+```
+
+* The file does not shrink after a prune; SQLite reuses the freed pages. There is no automatic `VACUUM`.
+* `action_log` (the audit trail), `memories` and `rules` are never pruned, so `action_log` still grows without limit.
+* An agent image older than this rejects the `retention` key: remove the block before rolling back.
+
 ## Gateway API (contracts/openapi/agent-internal.yaml 1.2.0)
 
 Auth is mandatory on every operation, `/v1/health` included: `X-Service-Secret` is checked in constant time against a
