@@ -1,0 +1,23 @@
+# Daily backup of the brain, with a weekly restore test. Install: deploy/runbooks/v27.md.
+[Unit]
+Description=Edge Home backup (databases, config, broker state)
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/bin/python3 -I /usr/local/lib/edge-ops/edge_backup.py run
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=1800
+# no network: nothing here talks to anything
+PrivateNetwork=true
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+# /var/lib/edge-agent is writable because SQLite needs it to read a live write-ahead-log database, and for the status file
+ReadWritePaths=/var/backups/edge-agent /var/lib/edge-agent
+UMask=0077
