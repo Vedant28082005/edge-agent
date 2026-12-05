@@ -139,6 +139,7 @@ class FakeGateway:
         self.env, self.guest_scope = env, guest_scope
         self.declined, self.direct_sets, self.logins, self.chats = [], [], [], []
         self.automations_enabled, self.rules, self.switch_status, self.rules_status = True, [], 200, 200
+        self.puts, self.put_statuses, self.switch_during_chat, self.switch_during_set = [], [], [], []
 
     def app(self):
         env = self.env
@@ -157,12 +158,14 @@ class FakeGateway:
         async def setdev(request: Request):
             ep, b = request.path_params["ep"], await request.json()
             self.direct_sets.append((ep, b["capability"], b["value"]))
+            self.switch_during_set.append(self.automations_enabled)
             res = env.fake.tool("set_state", {"endpoint_id": ep, "capability": b["capability"], "value": b["value"]}, {})
             return JSONResponse(res, status_code=200 if res.get("ok") else 409)
 
         async def chat(request: Request):
             b, user = await request.json(), user_of(request)
             self.chats.append(b["text"])
+            self.switch_during_chat.append(self.automations_enabled)
             guest = user == "gina"
             ctx = env.agent.new_request(user, b["session_id"], b["text"], "guest" if guest else "member", scope=self.guest_scope if guest else None)
 
@@ -182,13 +185,20 @@ class FakeGateway:
             return Response(status_code=204)
 
         async def kill_switch(request: Request):
+            if request.method == "PUT":
+                want = (await request.json())["automations_enabled"]
+                self.puts.append(want)
+                status = self.put_statuses.pop(0) if self.put_statuses else 200
+                if status == 200:
+                    self.automations_enabled = want
+                return JSONResponse({"automations_enabled": self.automations_enabled}, status_code=status)
             return JSONResponse({"automations_enabled": self.automations_enabled}, status_code=self.switch_status)
 
         async def automations(request: Request):
             return JSONResponse(self.rules, status_code=self.rules_status)
 
         return Starlette(routes=[Route("/auth/login", login, methods=["POST"]), Route("/devices", devices),
-                                 Route("/admin/automations/kill-switch", kill_switch), Route("/automations", automations),
+                                 Route("/admin/automations/kill-switch", kill_switch, methods=["GET", "PUT"]), Route("/automations", automations),
                                  Route("/devices/{ep}/set", setdev, methods=["POST"]), Route("/chat", chat, methods=["POST"]),
                                  Route("/confirmations/{rid}/decline", decline, methods=["POST"])])
 
@@ -206,7 +216,7 @@ async def harness_env(tmp_path):
 def run_args(url, out, **kw):
     base = dict(base_url=url, user="alice", guest_user="", label="new", out=str(out), phrases=str(TOOLS / "phrases.json"), only="",
                 confirm_risk="skip", settle=0.0, pause=0.0, insecure=False, yes=True,
-                allow_automations=False)
+                allow_automations=False, pause_automations=False)
     return Namespace(**{**base, **kw})
 
 

@@ -15,15 +15,20 @@ one is listed first and only sent after you type SEND (or pass --confirm-risk se
 declines every request it sees, so nothing on those devices is executed. Only the gateway's public API is used.
 
 Live automations can change devices in the middle of a run. Before anything is sent, `run` reads the gateway's automation kill
-switch and rules (admin only) and stops if an approved, enabled rule could write to a device; --allow-automations overrides."""
+switch and rules (admin only) and stops if an approved, enabled rule could write to a device; --allow-automations overrides.
+--pause-automations instead switches automations off for the run and puts the previous state back afterwards, also on an error
+or Ctrl+C."""
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
 import getpass
 import json
 import os
+import signal
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -42,11 +47,17 @@ class Gateway:
     def __init__(self, base: str, user: str, password: str, verify: bool = True) -> None:
         self.base = base.rstrip("/")
         self.http = httpx.Client(timeout=httpx.Timeout(30, connect=10), verify=verify)
-        r = self.http.post(f"{self.base}/auth/login", json={"username": user, "password": password})
+        self._login = {"username": user, "password": password}        # in memory only; never printed or written
+        r = self.login()
         if r.status_code != 200:
             raise SystemExit(f"login failed for {user!r}: HTTP {r.status_code}")
-        j = r.json()
-        self.access, self.refresh, self.role = j["access_token"], j["refresh_token"], j.get("role", "")
+
+    def login(self) -> httpx.Response:
+        r = self.http.post(f"{self.base}/auth/login", json=self._login)
+        if r.status_code == 200:
+            j = r.json()
+            self.access, self.refresh, self.role = j["access_token"], j["refresh_token"], j.get("role", "")
+        return r
 
     def _h(self) -> dict:
         return {"Authorization": f"Bearer {self.access}"}
@@ -74,6 +85,19 @@ class Gateway:
             return r.json(), ""
         except (httpx.HTTPError, ValueError) as e:
             return None, f"GET {path} failed ({type(e).__name__})"
+
+    def set_switch(self, enabled: bool) -> str:
+        """"" when the gateway confirms the new kill switch state, else why not. A lost session is logged in again."""
+        path = "/admin/automations/kill-switch"
+        try:
+            r = self._call("PUT", path, json={"automations_enabled": enabled})
+            if r.status_code == 401 and self.login().status_code == 200:
+                r = self._call("PUT", path, json={"automations_enabled": enabled})
+            if r.status_code != 200:
+                return f"PUT {path} answered HTTP {r.status_code}"
+            return "" if r.json().get("automations_enabled") is enabled else f"PUT {path} did not confirm the new state"
+        except (httpx.HTTPError, ValueError, AttributeError, KeyError) as e:
+            return f"PUT {path} failed ({type(e).__name__})"
 
     def set(self, ep: str, cap: str, value) -> bool:
         r = self._call("POST", f"/devices/{ep}/set", json={"capability": cap, "value": value})
@@ -175,28 +199,43 @@ def rule_label(rule: dict) -> str:
     return f"{name} ({str(rule.get('rule_id') or '?')[:16]})"
 
 
-def switch_off_commands(base: str, user: str) -> str:
+def switch_commands(base: str, user: str, enabled: bool = False) -> str:
+    """PowerShell that sets the kill switch (no token or password in it: it asks)."""
+    value = "$true" if enabled else "$false"
     base, user = base.rstrip("/").replace("'", "''"), user.replace("'", "''")
     return "\n".join([
-        'Turn the switch off (admin): PUT /admin/automations/kill-switch {"automations_enabled": false}',
+        f'Turn the switch {"on" if enabled else "off"} (admin): PUT /admin/automations/kill-switch '
+        f'{{"automations_enabled": {"true" if enabled else "false"}}}',
         "In PowerShell:",
         f"  $c = Get-Credential -UserName '{user}' -Message 'Gateway admin password'",
         "  $login = @{ username = $c.UserName; password = $c.GetNetworkCredential().Password } | ConvertTo-Json",
         f"  $t = (Invoke-RestMethod -Method Post -Uri '{base}/auth/login' -ContentType 'application/json' -Body $login).access_token",
         f"  Invoke-RestMethod -Method Put -Uri '{base}/admin/automations/kill-switch' -Headers @{{ Authorization = ('Bearer ' + $t) }} "
-        "-ContentType 'application/json' -Body (@{ automations_enabled = $false } | ConvertTo-Json)",
-        "Afterwards run the last line again with $true instead of $false: the switch stays off across restarts until you do.",
-    ])
+        f"-ContentType 'application/json' -Body (@{{ automations_enabled = {value} }} | ConvertTo-Json)",
+    ] + ([] if enabled else
+         ["Afterwards run the last line again with $true instead of $false: the switch stays off across restarts until you do."]))
 
 
-def check_automations(gw: Gateway, base: str, user: str, allow: bool) -> bool | None:
-    """Prints the kill switch state; exits 2 when a rule could write to a device during the run (or that cannot be ruled out)
-    unless `allow`. Returns the switch state (None = unknown)."""
+def read_switch(gw: Gateway) -> tuple[bool | None, str]:
     body, why = gw.get_json("/admin/automations/kill-switch")
     enabled = body.get("automations_enabled") if isinstance(body, dict) else None
-    if not isinstance(enabled, bool):
-        enabled, why = None, why or "the kill switch answer had no automations_enabled"
+    if isinstance(enabled, bool):
+        return enabled, ""
+    return None, why or "the kill switch answer had no automations_enabled"
+
+
+def check_automations(gw: Gateway, base: str, user: str, allow: bool, pause: bool = False) -> bool | None:
+    """Prints the kill switch state; exits 2 when a rule could write to a device during the run (or that cannot be ruled out)
+    unless `allow`. Returns the switch state (None = unknown)."""
+    enabled, why = read_switch(gw)
     print("\nAutomations kill switch: automations_enabled = " + ("unknown" if enabled is None else str(enabled).lower()))
+    if pause:
+        if enabled is None:
+            print(f"STOPPED: nothing was sent or changed. The current state cannot be recorded: {why}. This needs an admin login.")
+            raise SystemExit(2)
+        print("-PauseAutomations: " + ("automations will be OFF for the run and switched back ON afterwards." if enabled
+                                       else "automations are already off; they will be left off."))
+        return enabled
     if enabled is False:
         return enabled
     problem, acting = why, []
@@ -219,9 +258,73 @@ def check_automations(gw: Gateway, base: str, user: str, allow: bool) -> bool | 
     if allow:
         print("WARNING: continuing because -AllowAutomations was given; results may include changes the eval did not make.")
         return enabled
-    print("STOPPED: nothing was sent.\n" + switch_off_commands(base, user))
+    print("STOPPED: nothing was sent.\n" + switch_commands(base, user))
+    print("Or add -PauseAutomations to switch them off for this run only (run_eval.py: --pause-automations).")
     print("To run with automations on anyway, add -AllowAutomations (run_eval.py: --allow-automations).")
     raise SystemExit(2)
+
+
+RESTORE_TRIES, RESTORE_RETRY_S = 3, 2.0
+_STOP_SIGNALS = tuple(getattr(signal, n) for n in ("SIGINT", "SIGTERM", "SIGBREAK") if hasattr(signal, n))
+
+
+def _interrupt(*_):
+    raise KeyboardInterrupt
+
+
+@contextlib.contextmanager
+def _signals(handler):
+    """`handler` for Ctrl+C / Ctrl+Break / terminate inside the block (only the main thread may set signal handlers)."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    before = {s: signal.signal(s, handler) for s in _STOP_SIGNALS}
+    try:
+        yield
+    finally:
+        for s, old in before.items():
+            signal.signal(s, old)
+
+
+def restore_switch(gw: Gateway, base: str, user: str) -> None:
+    """Switch automations back on. A second Ctrl+C is ignored meanwhile. Exit code 3 when it cannot be done."""
+    with _signals(signal.SIG_IGN):
+        why = ""
+        for attempt in range(RESTORE_TRIES):
+            if attempt:
+                time.sleep(RESTORE_RETRY_S)
+            why = gw.set_switch(True)
+            if not why:
+                print("automations restored to ON")
+                return
+    print(f"\n!!! automations NOT restored, they may still be OFF: {why}\n" + switch_commands(base, user, True))
+    raise SystemExit(3)
+
+
+@contextlib.contextmanager
+def automations_paused(gw: Gateway, base: str, user: str):
+    """Automations off inside the block; the state found on entry is back when it ends, however it ends."""
+    previous, why = read_switch(gw)
+    if previous is None:
+        print(f"STOPPED: nothing was sent or changed. {why}")
+        raise SystemExit(2)
+    if not previous:
+        print("Automations are already off; leaving them off.")
+        try:
+            yield
+        finally:
+            print("automations restored to OFF")
+        return
+    with _signals(_interrupt):
+        try:                                        # from here on, even a failed or half-done switch-off is restored
+            why = gw.set_switch(False)
+            if why:
+                print(f"STOPPED: automations could not be switched off, no phrase was sent. {why}")
+                raise SystemExit(2)
+            print("Automations switched OFF for this run.")
+            yield
+        finally:
+            restore_switch(gw, base, user)
 
 
 # --------------------------------------------------------------------------------------------- run
@@ -231,7 +334,9 @@ def cmd_run(a) -> None:
         wanted = set(a.only.split(","))
         raw = [c for c in raw if c["id"] in wanted or c["cat"] in wanted]
     gw = Gateway(a.base_url, a.user, password_for(a.user, "EDGE_EVAL_PASSWORD"), not a.insecure)
-    automations_enabled = check_automations(gw, a.base_url, a.user, a.allow_automations)      # before anything is sent
+    if a.pause_automations and a.allow_automations:
+        raise SystemExit("--pause-automations and --allow-automations contradict each other: give one")
+    automations_enabled = check_automations(gw, a.base_url, a.user, a.allow_automations, a.pause_automations)   # before anything is sent
     guest = Gateway(a.base_url, a.guest_user, password_for(a.guest_user, "EDGE_EVAL_GUEST_PASSWORD"), not a.insecure) if a.guest_user else None
     registry = gw.devices()
     roles = ek.resolve_roles(registry)
@@ -256,58 +361,61 @@ def cmd_run(a) -> None:
           + "; ".join(f"{c.id} ({c.skip})" for c in skipped))
     if not a.yes and input("Start? [Y/n] ").strip().lower() in ("n", "no"):
         return
-    stamp = time.strftime("%Y%m%d-%H%M%S")
-    rows: list[dict] = []
-    touched: set[str] = set(roles.devices)
-    print("Resetting devices to a known state ...")
-    reset_devices(gw, roles, touched, a.settle)
-    touched.clear()
-    print("Warm-up turn (not recorded) ...")
-    gw.chat(f"eval-{stamp}-warmup", "hello")
-    for case in cases:
-        if case.skip:
-            rows.append({"config": a.label, "id": case.id, "step": 0, "category": case.cat, "role": case.role, "phrase": "", "correct": "skip", "notes": case.skip})
-            continue
-        who = guest if case.role == "guest" else gw
-        setup_eps = {s["ep"] for s in case.setup}
-        problems = prepare(gw, roles, touched, case.setup, a.settle)
+    pause = automations_paused(gw, a.base_url, a.user) if a.pause_automations else contextlib.nullcontext()
+    with pause:                                          # everything that sends something happens in here
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        rows: list[dict] = []
+        touched: set[str] = set(roles.devices)
+        print("Resetting devices to a known state ...")
+        reset_devices(gw, roles, touched, a.settle)
         touched.clear()
-        touched.update(setup_eps)
-        if problems:
-            note = "setup failed: " + "; ".join(problems)
-            print(f"  -- {case.id}: {note}")
-            rows.append({"config": a.label, "id": case.id, "step": 0, "category": case.cat, "role": case.role, "phrase": "",
-                         "correct": "skip", "notes": note})
-            continue
-        session = f"eval-{stamp}-{case.id}"
-        for st in case.steps:
-            if st.risk_confirm and not send_risky:
-                rows.append({"config": a.label, "id": case.id, "step": st.index, "category": case.cat, "role": case.role, "phrase": st.say,
-                             "correct": "skip", "notes": "risk:confirm phrase not approved"})
+        print("Warm-up turn (not recorded) ...")
+        gw.chat(f"eval-{stamp}-warmup", "hello")
+        for case in cases:
+            if case.skip:
+                rows.append({"config": a.label, "id": case.id, "step": 0, "category": case.cat, "role": case.role, "phrase": "", "correct": "skip", "notes": case.skip})
                 continue
-            for attempt in range(3):
-                try:
-                    out = who.chat(session, st.say)
-                    break
-                except RateLimited as rl:
-                    time.sleep(min(60, rl.wait))
-            else:
-                out = ek.Outcome(error="rate_limited")
-            ok, wrong, notes = ek.score(st.expect, out, roles)
-            touched.update((t.get("args") or {}).get("endpoint_id") for t in out.tools if (t.get("args") or {}).get("endpoint_id"))
-            rows.append({"config": a.label, "id": case.id, "step": st.index, "category": case.cat, "role": case.role, "phrase": st.say,
-                         "route": out.route, "tools_called": ek.tools_string(out, roles), "correct": "yes" if ok else "no",
-                         "wrong_device": "yes" if wrong else "no", "latency_ms": out.wall_ms, "server_latency_ms": out.server_ms,
-                         "reply": out.reply[:160], "notes": "; ".join(notes), "req_id": out.req_id})
-            print(f"  {'ok ' if ok else 'BAD'} {case.id}.{st.index:<2} {out.wall_ms:>6} ms  {st.say[:48]!r} -> {out.reply[:60]!r}" + ("" if ok else f"   [{'; '.join(notes)}]"))
-            time.sleep(a.pause)
-    reset_devices(gw, roles, touched | set(roles.devices), a.settle)
-    result = {"label": a.label, "started": stamp, "automations_enabled": automations_enabled, "rows": rows}
-    Path(a.out + ".json").write_text(json.dumps(result, indent=1, ensure_ascii=False), encoding="utf-8")
-    write_csv(Path(a.out + ".csv"), rows)
-    scored = [r for r in rows if r["correct"] in ("yes", "no")]
-    print(f"\n{sum(r['correct'] == 'yes' for r in scored)}/{len(scored)} correct, {sum(r.get('wrong_device') == 'yes' for r in scored)} wrong-device. "
-          f"Wrote {a.out}.json and {a.out}.csv (run `merge` with a trace dump for the token columns).")
+            who = guest if case.role == "guest" else gw
+            setup_eps = {s["ep"] for s in case.setup}
+            problems = prepare(gw, roles, touched, case.setup, a.settle)
+            touched.clear()
+            touched.update(setup_eps)
+            if problems:
+                note = "setup failed: " + "; ".join(problems)
+                print(f"  -- {case.id}: {note}")
+                rows.append({"config": a.label, "id": case.id, "step": 0, "category": case.cat, "role": case.role, "phrase": "",
+                             "correct": "skip", "notes": note})
+                continue
+            session = f"eval-{stamp}-{case.id}"
+            for st in case.steps:
+                if st.risk_confirm and not send_risky:
+                    rows.append({"config": a.label, "id": case.id, "step": st.index, "category": case.cat, "role": case.role, "phrase": st.say,
+                                 "correct": "skip", "notes": "risk:confirm phrase not approved"})
+                    continue
+                for attempt in range(3):
+                    try:
+                        out = who.chat(session, st.say)
+                        break
+                    except RateLimited as rl:
+                        time.sleep(min(60, rl.wait))
+                else:
+                    out = ek.Outcome(error="rate_limited")
+                ok, wrong, notes = ek.score(st.expect, out, roles)
+                touched.update((t.get("args") or {}).get("endpoint_id") for t in out.tools if (t.get("args") or {}).get("endpoint_id"))
+                rows.append({"config": a.label, "id": case.id, "step": st.index, "category": case.cat, "role": case.role, "phrase": st.say,
+                             "route": out.route, "tools_called": ek.tools_string(out, roles), "correct": "yes" if ok else "no",
+                             "wrong_device": "yes" if wrong else "no", "latency_ms": out.wall_ms, "server_latency_ms": out.server_ms,
+                             "reply": out.reply[:160], "notes": "; ".join(notes), "req_id": out.req_id})
+                print(f"  {'ok ' if ok else 'BAD'} {case.id}.{st.index:<2} {out.wall_ms:>6} ms  {st.say[:48]!r} -> {out.reply[:60]!r}" + ("" if ok else f"   [{'; '.join(notes)}]"))
+                time.sleep(a.pause)
+        reset_devices(gw, roles, touched | set(roles.devices), a.settle)
+        result = {"label": a.label, "started": stamp, "automations_enabled": automations_enabled,
+                  "automations_paused": a.pause_automations, "rows": rows}
+        Path(a.out + ".json").write_text(json.dumps(result, indent=1, ensure_ascii=False), encoding="utf-8")
+        write_csv(Path(a.out + ".csv"), rows)
+        scored = [r for r in rows if r["correct"] in ("yes", "no")]
+        print(f"\n{sum(r['correct'] == 'yes' for r in scored)}/{len(scored)} correct, {sum(r.get('wrong_device') == 'yes' for r in scored)} wrong-device. "
+              f"Wrote {a.out}.json and {a.out}.csv (run `merge` with a trace dump for the token columns).")
 
 
 def write_csv(path: Path, rows: list[dict]) -> None:
@@ -367,6 +475,7 @@ def main() -> None:
     r.add_argument("--pause", type=float, default=0.5)
     r.add_argument("--yes", action="store_true", help="do not ask 'Start?' (the risk:confirm question is separate: --confirm-risk)")
     r.add_argument("--allow-automations", action="store_true", help="run even if a live automation could change devices")
+    r.add_argument("--pause-automations", action="store_true", help="switch automations off for the run, then restore them")
     r.add_argument("--insecure", action="store_true", help="do not verify the TLS certificate")
     m = sub.add_parser("merge")
     m.add_argument("--results", required=True)
@@ -375,7 +484,11 @@ def main() -> None:
     c = sub.add_parser("compare")
     c.add_argument("csvs", nargs="+")
     a = ap.parse_args()
-    {"run": cmd_run, "merge": cmd_merge, "compare": cmd_compare}[a.cmd](a)
+    try:
+        {"run": cmd_run, "merge": cmd_merge, "compare": cmd_compare}[a.cmd](a)
+    except KeyboardInterrupt:
+        print("Interrupted.")
+        raise SystemExit(130) from None
 
 
 if __name__ == "__main__":

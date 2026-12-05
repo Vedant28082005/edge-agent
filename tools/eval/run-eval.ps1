@@ -9,7 +9,9 @@
      that could raise a risk:confirm request and waits for you to type SEND, runs everything, then asks for your sudo password once to
      copy the trace DB. Output: <OutDir>\eval-<label>-<stamp>.csv (+ .json, + -traces.json).
   Before sending anything it reads the automation kill switch and rules, prints the switch state, and stops (exit 2) if an approved,
-  enabled rule could change a device; -User must be an admin for that check. -AllowAutomations runs anyway.
+  enabled rule could change a device; -User must be an admin for that check. -AllowAutomations runs anyway. -PauseAutomations
+  switches automations off for the run and restores the previous state when it ends, also on an error or Ctrl+C (the restore is
+  in run_eval.py, which holds the login). Closing the window or killing the process skips it.
   The harness never approves a confirmation (it declines), never touches risk:confirm devices, and prints no secret.
 .EXAMPLE
   .\tools\eval\run-eval.ps1 -Label baseline -BaseUrl https://pi-brain.YOURTAILNET.ts.net -User alice -GuestUser guest
@@ -26,12 +28,15 @@ param(
     [string]$Only = '',
     [ValidateSet('ask', 'send', 'skip')][string]$ConfirmRisk = 'ask',
     [switch]$SkipTraces,
-    [switch]$AllowAutomations
+    [switch]$AllowAutomations,
+    [switch]$PauseAutomations
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $agent = Join-Path $root 'services\agent'
 $py = Join-Path $agent '.venv\Scripts\python.exe'
+
+if ($AllowAutomations -and $PauseAutomations) { throw '-AllowAutomations and -PauseAutomations contradict each other: give one.' }
 
 function Run([string]$what, [scriptblock]$cmd) {
     $ErrorActionPreference = 'Continue'      # PS 5.1 turns native stderr into errors
@@ -57,6 +62,7 @@ $runArgs = @('run', '--base-url', $BaseUrl, '--user', $User, '--label', $Label, 
 if ($GuestUser) { $runArgs += @('--guest-user', $GuestUser) }
 if ($Only) { $runArgs += @('--only', $Only) }
 if ($AllowAutomations) { $runArgs += '--allow-automations' }
+if ($PauseAutomations) { $runArgs += '--pause-automations' }
 Run 'evaluation run' { & $py (Join-Path $PSScriptRoot 'run_eval.py') @runArgs }
 
 if (-not $SkipTraces) {

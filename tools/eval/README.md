@@ -25,6 +25,11 @@ correct, wrong_device, latency_ms, server_latency_ms, prompt_eval_tokens, cache_
   `GET /automations`, prints the switch state, and exits with code 2 if the switch is on and an approved, enabled rule has a
   `set_state` action; it names the rules and prints the commands that turn the switch off. `-User` must be an admin: if the
   state cannot be read the run stops too. `-AllowAutomations` runs anyway. Rules added while a run is in progress are not seen.
+* **`-PauseAutomations`** records the kill switch state, switches automations off for the run and restores that state in a
+  `finally` block (success, error or Ctrl+C), then prints `automations restored to ON` (or `OFF`; a switch that was off is not
+  touched). The restore is retried three times; if it still fails the run prints the commands to switch back on and exits 3.
+  Closing the window, killing the process or losing power skips the restore: the switch then stays off until you turn it on.
+  Each change is audit-logged and sends the household a notification.
 * Credentials: a password prompt (or `EDGE_EVAL_PASSWORD` / `EDGE_EVAL_GUEST_PASSWORD` for an unattended run). Nothing is stored or printed.
 
 ## The three configurations
