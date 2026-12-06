@@ -178,3 +178,37 @@ def test_bad_source_config_refuses_to_start(bad):
 
 def test_status_codes_for_new_errors():
     assert STATUS["unknown_source"] == 404 and STATUS["source_offline"] == 409
+
+
+@pytest.mark.anyio
+async def test_a_swapped_frame_is_answered_from_the_new_frame(make_env, tmp_path):
+    """Camera bug: the same source and the same question must see the frame that is there NOW. Nothing on the snapshot path
+    is keyed by source or question (the 30 s answer cache serves uploads only and is keyed by the image hash)."""
+    d = tmp_path / "cam"
+    d.mkdir()
+    empty, person = png(64, 48, (10, 10, 10)), png(64, 48, (200, 30, 30))
+    (d / "frame.png").write_bytes(empty)
+    env = make_env(sources={"livingroom": {"kind": "folder", "path": str(d)}})
+    real = env.backends.vlm.yesno
+
+    async def by_frame(image, mime, question, *, attempt):
+        return "yes" if image == person else "no"
+    env.backends.vlm.yesno = by_frame
+    body = {"source_id": "livingroom", "mode": "yesno", "question": "Is there a person visible in the image?"}
+    answers = []
+    for frame in (empty, empty, person, person, empty):
+        (d / "frame.png").write_bytes(frame)
+        reset_rate(env)
+        r = await snap(env, body)
+        assert r.status_code == 200
+        answers.append(r.json()["answer"])
+    env.backends.vlm.yesno = real
+    assert answers == ["no", "no", "yes", "yes", "no"]
+
+
+@pytest.mark.anyio
+async def test_the_answer_cache_is_keyed_by_the_image_so_a_new_frame_is_never_a_hit():
+    from vision_node.cache import AnswerCache
+    k = lambda img: AnswerCache.key("yesno", img, "Is anyone here?")          # noqa: E731
+    assert k(png(8, 8, (1, 1, 1))) != k(png(8, 8, (2, 2, 2)))
+    assert k(png(8, 8, (1, 1, 1))) == k(png(8, 8, (1, 1, 1)))

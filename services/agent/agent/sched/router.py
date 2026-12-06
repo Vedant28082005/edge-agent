@@ -15,6 +15,7 @@ without tripping the breaker or touching the EWMA. A question with no attached i
 (snapshot), but only for an admin or member whose scope covers the source's room (never a guest; fail closed)."""
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Protocol
@@ -143,23 +144,52 @@ class Availability:
 
 
 # --------------------------------------------------------------------------------------------- question analysis
-def classify(text: str) -> str:
+_PERSON_WORDS = {"person", "people", "someone", "anyone", "anybody", "somebody", "who", "whos"}
+# The question the presence node asks of the same camera (presence-node DEFAULT_QUESTION). A chat "is anyone in the living room?"
+# asks the node this instead of the user's words, so a person the presence node sees is a person the chat sees.
+PERSON_QUESTION = "Is there a person visible in the image?"
+
+
+def snapshot_question(kind: str, source: str, text: str) -> str:
+    """The question put to the node's own camera. Person questions are canonical; everything else (a dog, a package, a
+    description) keeps the user's words."""
+    if kind == PRESENCE_Q and source == "vlm_yesno" and set(normalise(text).split()) & _PERSON_WORDS:
+        return PERSON_QUESTION
+    return text
+
+
+_WHATS_IN = re.compile(r"(?:what|whats)(?: is| are)?(?: going on| happening| there)? (?:in|inside) ")
+_WHO_IN = re.compile(r"(?:who|whos|who is)(?: is)? (?:in|inside) ")
+
+
+def _names_room(s: str, rooms) -> bool:
+    padded = f" {s} "
+    return any(r and f" {normalise(r)} " in padded for r in rooms)
+
+
+def classify(text: str, camera_rooms=()) -> str:
+    """`camera_rooms`: the rooms that have a camera (the vision node's snapshot sources). Naming one is what makes "describe
+    the living room" / "what's in the living room?" / "who is in the living room?" a camera question; with no camera in the
+    named room (or no room at all) those stay ordinary text for the planner."""
     s = normalise(text)
     toks = set(s.split())
     stems = {stem(t) for t in toks}
     if not toks:
         return OTHER_Q
-    if toks & _STRUCT_HINT and (toks & _VISUAL_HINT or toks & _PRESENCE_WORDS):
+    room = _names_room(s, camera_rooms)
+    if toks & _STRUCT_HINT and (toks & _VISUAL_HINT or toks & _PRESENCE_WORDS or room):
         return STRUCT_Q
     asks = text.strip().endswith("?") or s.split()[0] in _QUESTION_START
     if not asks:
         return OTHER_Q
-    if toks & _PRESENCE_WORDS or stems & _PRESENCE_WORDS:
+    if toks & _PRESENCE_WORDS or stems & _PRESENCE_WORDS or (room and _WHO_IN.match(s)):
         return PRESENCE_Q
     if toks & set(_SENSOR_WORDS) or (toks & _CONTACT_WORDS):
         return SENSOR_Q
     if toks & _VISUAL_HINT:
         return YESNO_Q if s.split()[0] in ("is", "are", "was", "does", "do", "can", "any") else OPEN_Q
+    if room and _WHATS_IN.match(s):
+        return OPEN_Q
     return OTHER_Q
 
 
@@ -200,8 +230,8 @@ class CostRouter:
         self.avail = availability or Availability(self.cfg)
 
     def route(self, text: str, reg: DeviceRegistry, has_image: bool = False, role: str = "member",
-              can_snapshot=()) -> RouteDecision:
-        kind = classify(text)
+              can_snapshot=(), camera_rooms=()) -> RouteDecision:
+        kind = classify(text, camera_rooms)
         if kind == OTHER_Q:
             return RouteDecision(kind, "llm", ladder=["llm"], detail="not a perception question")
         sensor, sdetail = (None, "")
@@ -218,6 +248,8 @@ class CostRouter:
             wants += ["vlm_short", "vlm_json"]
         elif kind == STRUCT_Q:
             wants += ["vlm_json"]
+            if not has_image:                     # vlm_json has no snapshot form: "describe the camera" is the short description
+                wants.append("vlm_short")
         wants.append("llm")
         cands, usable = [], []
         for src in sorted(dict.fromkeys(wants), key=lambda x: self.costs.ms[x]):   # stable: ties keep the order above
