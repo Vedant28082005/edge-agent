@@ -150,11 +150,22 @@ _PERSON_WORDS = {"person", "people", "someone", "anyone", "anybody", "somebody",
 PERSON_QUESTION = "Is there a person visible in the image?"
 
 
+# A small VLM answers the user's SENTENCE ("I can't describe what the camera sees...") instead of the picture. For a description
+# the node is sent this fixed prompt, never the user's words.
+DESCRIBE_PROMPT = "Describe the image in one short sentence."
+_SEE_WORDS = {"see", "sees", "seeing", "looks", "look", "showing", "shows"}
+
+
 def snapshot_question(kind: str, source: str, text: str) -> str:
-    """The question put to the node's own camera. Person questions are canonical; everything else (a dog, a package, a
-    description) keeps the user's words."""
-    if kind == PRESENCE_Q and source == "vlm_yesno" and set(normalise(text).split()) & _PERSON_WORDS:
-        return PERSON_QUESTION
+    """The question put to the node's own camera. Person questions are the presence question; a description ("describe...",
+    "what's in <room>", "what does the camera see", "who is in <room>" when only a description can answer) is the fixed
+    describe prompt; anything else (a dog, a package, a colour) keeps the user's words."""
+    s = normalise(text)
+    toks = set(s.split())
+    if kind == PRESENCE_Q and toks & _PERSON_WORDS:
+        return PERSON_QUESTION if source == "vlm_yesno" else DESCRIBE_PROMPT
+    if source == "vlm_short" and (kind == STRUCT_Q or (kind == OPEN_Q and (toks & _SEE_WORDS or _WHATS_IN.match(s)))):
+        return DESCRIBE_PROMPT
     return text
 
 

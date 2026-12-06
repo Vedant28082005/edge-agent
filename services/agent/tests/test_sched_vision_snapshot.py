@@ -40,7 +40,7 @@ async def test_what_do_you_see_in_the_living_room_uses_a_short_snapshot(vnode):
     call = vnode.calls[0]
     assert call["path"] == "/v1/vlm/snapshot" and call["ctype"].startswith("application/json") and call["secret"] == SECRET
     body = json.loads(call["body"])
-    assert body["source_id"] == "livingroom" and body["mode"] == "short" and "living room" in body["question"].lower()
+    assert body["source_id"] == "livingroom" and body["mode"] == "short" and body["question"] == "Describe the image in one short sentence."
     assert set(body) <= {"source_id", "mode", "question", "max_tokens", "timeout_ms"}       # no image, no path, no URL
 
 
