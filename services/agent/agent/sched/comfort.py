@@ -1,5 +1,6 @@
 """(v26) Comfort phrases ("I'm cold", "it's too dark in here"): a short fixed offer naming devices from the registry,
-with no model call and no device I/O. Nothing is written until the user says yes.
+with no model call. Nothing is written until the user says yes. The only read is a cover's position, so that a cover that
+is already closed is not offered (scheduler `_still_to_do`).
 
 Whole-message matches only: "I'm cold, close the window" is a request and goes the normal way."""
 from __future__ import annotations

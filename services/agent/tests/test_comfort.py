@@ -54,6 +54,39 @@ async def test_the_comfort_reply_is_fixed_fast_and_writes_nothing(tmp_path, devi
         await e.close()
 
 
+async def test_a_closed_cover_is_not_offered_to_close(tmp_path):
+    e = await home(tmp_path, devices=LIVE)
+    try:
+        e.fake.state[COVER_EP]["position"] = 0
+        f = await say(e, "I'm cold")
+        assert "already closed" in f["text"] and "no heater" in f["text"] and "Want me to" not in f["text"], f
+        assert sets(e) == [] and e.llm.requests == []
+        await say(e, "yes")
+        assert sets(e) == []                                   # no offer is open, so nothing runs
+    finally:
+        await e.close()
+
+
+async def test_an_open_cover_is_still_offered(tmp_path):
+    e = await home(tmp_path, devices=LIVE)
+    try:
+        e.fake.state[COVER_EP]["position"] = 40
+        assert (await say(e, "I'm cold"))["text"] == "Want me to close Cover?"
+    finally:
+        await e.close()
+
+
+async def test_only_the_cover_that_is_still_open_is_offered(tmp_path):
+    other = dev(7, "Blind", "Bedroom", "cover", [POSITION])
+    e = await home(tmp_path, devices=[*LIVE, other])
+    try:
+        e.fake.state[COVER_EP]["position"] = 0
+        e.fake.state["ep_c0000007"]["position"] = 60
+        assert (await say(e, "I'm cold"))["text"] == "Want me to close Blind?"
+    finally:
+        await e.close()
+
+
 async def test_several_lights_are_listed_and_the_answer_picks_one(tmp_path):
     e = await home(tmp_path, devices=LIVE)
     try:
