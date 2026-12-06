@@ -1,0 +1,9 @@
+# v28 is an agent-only release: agent:v28 and gateway:v27 (deploy/runbooks/v28.md).
+# Copied over ~/edge-agent/deploy/compose.override.yml on the brain; EDGE_TAG=v24 keeps device-hub on :v24. To go back,
+# restore the saved compose.override.yml.pre-v28 (agent:v27). Delete the override before any later release that moves all
+# services.
+services:
+  agent:
+    image: edge-agent/agent:v28
+  gateway:
+    image: edge-agent/gateway:v27
