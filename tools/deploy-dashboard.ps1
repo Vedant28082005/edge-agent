@@ -74,22 +74,34 @@ function Test-Served {
 
 if ($VerifyOnly) { Test-Served; return }
 
-# ---- ship
+# ---- ship: upload to a staging folder, check it, then swap it in (the live dist is never emptied before the upload is whole)
+. (Join-Path $PSScriptRoot 'deploy-lib.ps1')
 $n = (Import-PowerShellDataFile (Join-Path $PSScriptRoot 'nodes.psd1'))['brain']
 $dest = "$($n.User)@$($n.Host)"
 if ("$($n.Dir)" -notmatch '^[~A-Za-z0-9_./-]*[A-Za-z0-9_-]$') { throw "tools\nodes.psd1: brain Dir '$($n.Dir)' is not usable" }
-$remote = "$($n.Dir)/dashboard/dist"
-Write-Host "Shipping to ${dest}:$remote"
+$dash = "$($n.Dir)/dashboard"
+$remote = "$dash/dist"
+$stage = "$dash/dist.staging"
+$prev = "$dash/dist.prev"
+$count = @(Get-ChildItem -LiteralPath $dist -Recurse -File).Count
+Write-Host "Shipping $count files to ${dest}:$remote (staged in $stage, previous kept as $prev)"
 
 # Docker creates a missing bind-mount source as a root-owned directory: say so instead of failing half way through.
 try {
-    Invoke-Native 'ssh' @($dest, "mkdir -p $remote && test -w $remote && { test ! -e $remote/assets || test -w $remote/assets; }")
+    Invoke-Ssh $dest "mkdir -p $remote && test -w $dash && test -w $remote && { test ! -e $remote/assets || test -w $remote/assets; }" -Why 'check that the dashboard folders are writable'
 } catch {
-    throw "$remote on the brain is not writable by $($n.User) (probably created by Docker). Once: ssh -t $dest 'sudo chown -R $($n.User): $remote'"
+    throw "$remote on the brain is not writable by $($n.User) (probably created by Docker), or ssh to $dest failed: $($_.Exception.Message) Once, for the first: ssh -t $dest 'sudo chown -R $($n.User): $dash'"
 }
-Invoke-Native 'ssh' @($dest, "rm -rf $remote/assets $remote/index.html")
-$items = @(Get-ChildItem -LiteralPath $dist | ForEach-Object { $_.FullName })
-Invoke-Native 'scp' (@('-r', '-q') + $items + @("${dest}:$remote/"))
-Invoke-Native 'ssh' @($dest, "chmod -R a+rX $remote")          # the gateway runs as another user and only reads
+Invoke-Ssh $dest "rm -rf $stage && mkdir -p $stage" -Why 'empty the staging folder'
+$items = @(Get-ChildItem -LiteralPath $dist | ForEach-Object { $_.Name })
+try {
+    Invoke-Scp -From $dist -Sources $items -Dest $dest -Target "$stage/" -Recurse
+} catch {
+    throw "Upload failed, so nothing was changed: the live dashboard is as it was. $($_.Exception.Message)"
+}
+Invoke-Ssh $dest "chmod -R a+rX $stage" -Why 'make the staged files readable'   # the gateway runs as another user and only reads
+$out = @(Invoke-Ssh $dest (New-DashboardSwapCommand -Dist $remote -Stage $stage -Prev $prev -Count $count) -Capture -Why "verify $count staged files, then swap them in")
+$out | ForEach-Object { Write-Host "    $_" }
+if (-not $DryRun -and $out -notcontains 'SWAP-OK') { throw "the swap did not complete ($($out[-1])); see the lines above. $prev holds the previous dashboard." }
 Test-Served
-Write-Host 'Done. Reload the dashboard in the browser (Ctrl+F5).'
+Write-Host "Done. The previous dashboard is in $prev on the brain. Reload the dashboard in the browser (Ctrl+F5)."
