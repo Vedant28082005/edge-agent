@@ -107,7 +107,7 @@ class Scheduler:
         kind = smalltalk_kind(text) if self.cfg.deterministic_fixes else None
         if kind is not None and not (kind == "capability" and self.cfg.allows_fast("list")):
             return self._smalltalk(ctx, kind, trace)
-        offered = self._comfort(ctx, text, trace)
+        offered = await self._comfort(ctx, text, trace)
         if offered is not None:
             return offered
         if self.cfg.deterministic_fixes and ctx.role != "guest":
@@ -140,8 +140,10 @@ class Scheduler:
             return Routed(text=f"Hello! {capability_text(reg)} What would you like?")
         return Routed(text=SMALLTALK_TEXT.get(kind) or capability_text(reg))
 
-    def _comfort(self, ctx: ReqCtx, text: str, trace: TurnTrace) -> Routed | None:
-        """(v26) "I'm cold" / "it's too dark": a fixed offer, no model and no device I/O; `answer_comfort` acts on the reply."""
+    async def _comfort(self, ctx: ReqCtx, text: str, trace: TurnTrace) -> Routed | None:
+        """(v26) "I'm cold" / "it's too dark": a fixed offer, no model and no write; `answer_comfort` acts on the reply.
+        The only device I/O is one `get_state` per cover that "close" would be offered for, so that a cover that is already
+        closed is not offered."""
         cfg = self.cfg
         if not (cfg.deterministic_fixes and cfg.fast_path and cfg.route_mode != "llm_first") or self.executor is None:
             return None
@@ -156,7 +158,12 @@ class Scheduler:
             trace.route, trace.outcome = "denied", "denied"
             return Routed(text=GUEST_DENIED_TEXT)
         options = comfort_offer(kind, room, reg)
+        offered_first = options
+        options = await self._still_to_do(ctx, options)
         if not options:
+            done = [d.name for d, _ in offered_first]
+            if done:                                         # everything it could do is already done
+                return Routed(text=f"{', '.join(done)} {'is' if len(done) == 1 else 'are'} already closed. {NOTHING[kind]}")
             return Routed(text=NOTHING[kind])
         eps = [d.endpoint_id for d, _ in options]
         self.store.set_pending(ctx.user_id, ctx.session_id, {"kind": "comfort", "eps": eps,
@@ -166,6 +173,20 @@ class Scheduler:
             self.executor.metrics.ambient_clarifications += 1
             trace.outcome = "clarify"
         return Routed(text=offer_text(options, reg))
+
+    async def _still_to_do(self, ctx: ReqCtx, options: list) -> list:
+        """Drop an offer to close a cover that already holds that position. A cover that cannot be read stays offered."""
+        keep = []
+        for d, call in options:
+            a = call["args"]
+            if a["capability"] == "position":
+                out = await self.executor.run_call(ctx, "get_state", {"endpoint_id": d.endpoint_id})
+                states = out.result.get("states") if out.ok and isinstance(out.result, dict) else None
+                cur = states[0].get("values", {}).get("position") if states and isinstance(states[0], dict) else None
+                if isinstance(cur, (int, float)) and not isinstance(cur, bool) and cur == a["value"]:
+                    continue
+            keep.append((d, call))
+        return keep
 
     async def answer_comfort(self, ctx: ReqCtx, text: str, pending: dict, trace: TurnTrace | None) -> Routed | None:
         """(v26) The reply to a comfort offer. Only the offered call(s) can run: "yes" to a single offer, or the name of one of

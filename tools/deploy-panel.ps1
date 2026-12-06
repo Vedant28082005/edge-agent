@@ -24,13 +24,7 @@ $files = @(
     'deploy\systemd\edge-panel.service', 'deploy\udev\99-edge-panel.rules'
 ) | ForEach-Object { Join-Path $root $_ }
 
-function Invoke-Native([string]$exe, [string[]]$arguments) {
-    if ($DryRun) { Write-Host "[dry-run] $exe $($arguments -join ' ')"; return }
-    $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'      # PS 5.1 turns native stderr into errors
-    & $exe @arguments
-    $code = $LASTEXITCODE; $ErrorActionPreference = $prev
-    if ($code -ne 0) { throw "$exe failed (exit $code)" }
-}
+. (Join-Path $PSScriptRoot 'deploy-lib.ps1')      # Invoke-Ssh / Invoke-Scp: no stdin, no prompts, time-limited, they say what they do
 
 function Get-Sum([string]$path) { (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() }
 
@@ -64,7 +58,7 @@ $stage = "$($n.Dir)/panel"
 # compares the remote `sha256sum` lines with local files, by file name
 function Test-Sums([string]$command, [string[]]$local, [string]$what) {
     if ($DryRun) { Write-Host "[dry-run] ssh $dest $command"; return @() }
-    $out = @(Invoke-Native 'ssh' @($dest, $command))
+    $out = @(Invoke-Ssh $dest $command -Capture -Why "compare SHA-256 sums ($what)")
     $remote = @{}
     foreach ($line in $out) {
         if ($line -match '^([0-9a-f]{64})\s+(\S+)$') { $remote[($Matches[2] -replace '^.*/', '')] = $Matches[1] }
@@ -87,9 +81,9 @@ if ($VerifyOnly) {
     return
 }
 
-Write-Host "Shipping to ${dest}:$stage"
-Invoke-Native 'ssh' @($dest, "mkdir -p $stage")
-Invoke-Native 'scp' (@('-q') + $files + @("${dest}:$stage/"))
+Write-Host "Shipping $($files.Count) files to ${dest}:$stage"
+Invoke-Ssh $dest "mkdir -p $stage" -Why 'create the staging folder'
+Invoke-Scp -From $root -Sources @($files | ForEach-Object { $_.Substring($root.Length + 1).Replace('\', '/') }) -Dest $dest -Target "$stage/"
 $names = ($files | ForEach-Object { Split-Path -Leaf $_ }) -join ' '
 Test-Sums "cd $stage && sha256sum $names" $files 'staged' | Out-Null
 if (-not $DryRun) { Write-Host "OK: $($files.Count) files staged. Nothing was installed or restarted (deploy/runbooks/panel.md)." }

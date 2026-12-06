@@ -228,7 +228,8 @@ Each trace records `route_mode`, `text_source` (`model`|`agent`) and `say_verdic
 - Comfort phrases (`deterministic_fixes`, `sched/comfort.py`): a whole message saying it is cold, hot, dark, bright, stuffy or noisy
   (optionally naming a room) gets a fixed offer with registry names and no model call; nothing runs until "yes" or a device name.
   cold: heat on a thermostat or a plug named heater, else close a cover; hot: fan or thermostat cool; dark/bright: lights on/off;
-  stuffy/noisy: fan on/off. Offline devices are not offered; device state is not read first.
+  stuffy/noisy: fan on/off. Offline devices are not offered. The one read: a cover's position, so a cover that is already
+  closed is not offered ("Cover is already closed. There's no heater I can control..."); other offers do not read state first.
 - Start-up and shutdown (always): the agent serves even when the hub or llama-server is not up yet, and retries the registry load and the
   prefix warm-up with backoff (1 s to 30 s). `/v1/health` reports `hub: down` until the registry has been read. On SIGTERM open requests
   (including `/v1/events`) get 3 s.
