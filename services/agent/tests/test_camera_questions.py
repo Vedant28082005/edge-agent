@@ -98,3 +98,47 @@ async def test_other_presence_nouns_keep_their_own_wording(vnode):
     vnode.reply("/v1/vlm/snapshot", snap_yesno("no"))
     await run(make_sched(vsnap(vnode)), ctx_for(text="is there a dog in the living room?", scope=LIVING_SCOPE))
     assert json.loads(vnode.calls[0]["body"])["question"] == "is there a dog in the living room?"
+
+
+# ----------------------------------------------------------------------------------------------- the VLM never sees the user's sentence
+DESCRIBE_PROMPT = "Describe the image in one short sentence."
+
+
+@pytest.mark.parametrize("text", [
+    "describe what the living room camera sees right now",
+    "describe the living room",
+    "what's in the living room?",
+    "what is going on in the living room",
+    "what does the living room camera see?",
+    "what do you see in the living room?",
+])
+async def test_describe_questions_send_the_fixed_prompt_never_the_user_text(vnode, text):
+    """Live bug: the 2B VLM was given "describe what the living room camera sees right now" and answered the sentence ("I can't
+    describe what the camera sees...") instead of the picture."""
+    vnode.reply("/v1/vlm/snapshot", snap_short("A sofa and a lamp."))
+    r, tr = await run(make_sched(vsnap(vnode)), ctx_for(text=text, scope=LIVING_SCOPE))
+    body = json.loads(vnode.calls[0]["body"])
+    assert body["mode"] == "short" and body["question"] == DESCRIBE_PROMPT
+    assert text.lower() not in json.dumps(body).lower() and "camera" not in body["question"].lower()
+    assert tr.source == "vlm_short" and r.text == 'The camera view (unverified description): "A sofa and a lamp."'
+
+
+async def test_who_is_in_the_room_keeps_the_presence_question_and_a_short_fallback_describes(vnode):
+    vnode.reply("/v1/vlm/snapshot", snap_yesno("yes"))
+    await run(make_sched(vsnap(vnode)), ctx_for(text="who is in the living room?", scope=LIVING_SCOPE))
+    assert json.loads(vnode.calls[0]["body"])["question"] == PRESENCE_QUESTION
+    from agent.sched.router import PRESENCE_Q, snapshot_question
+    assert snapshot_question(PRESENCE_Q, "vlm_short", "who is in the living room?") == DESCRIBE_PROMPT
+
+
+async def test_a_specific_open_question_keeps_the_users_words(vnode):
+    vnode.reply("/v1/vlm/snapshot", snap_short("Blue."))
+    await run(make_sched(vsnap(vnode)), ctx_for(text="what colour is the sofa in the living room camera?", scope=LIVING_SCOPE))
+    assert json.loads(vnode.calls[0]["body"])["question"] == "what colour is the sofa in the living room camera?"
+
+
+async def test_an_attached_image_keeps_the_users_words(vnode):
+    from test_sched_nodes import IMG
+    vnode.reply("/v1/vlm/short", {"text": "A sofa.", "truncated": False, "latency_ms": 5.0, "queue_ms": 0.0, "cached": False})
+    await run(make_sched(vsnap(vnode)), ctx_for(images=[IMG], text="describe the living room"))
+    assert b"describe the living room" in vnode.calls[0]["body"]
