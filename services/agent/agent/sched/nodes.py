@@ -390,6 +390,10 @@ class VisionNodeClient(_NodeClient):
             self._snapshot_unsupported = False
         return not self._snapshot_unsupported and (v is None or v >= self.SNAPSHOT_MIN_VERSION)
 
+    def camera_rooms(self) -> tuple:
+        """Rooms that have a camera on this node: only used to recognise "describe the living room" as a camera question."""
+        return tuple(s.room for s in self.sources if s.room)
+
     def snapshot_source(self, role: str, scope: Scope, question: str) -> SnapshotRef | None:
         if not self.snapshot_supported():
             return None

@@ -36,7 +36,7 @@ from .memory import MemoryWindow
 from .prefix import PrefixTracker
 from .resolver import DENIED, PLAN, RELATIVE_PENDING, FastPathResolver
 from .text import FILLER, PREP, normalise, score_device, stem, strip_polite
-from .router import CostRouter
+from .router import CostRouter, snapshot_question
 from .trace import RAW_TRUNC, TRACE_EVENT, TurnTrace
 
 log = logging.getLogger("agent.sched")
@@ -517,8 +517,9 @@ class Scheduler:
 
     async def _perception(self, ctx: ReqCtx, text: str, trace: TurnTrace) -> Routed | None:
         snaps = self._snapshot_refs(ctx, text)
+        rooms = tuple(r for b in self.router.avail.backends for r in getattr(b, "camera_rooms", lambda: ())())
         dec = self.router.route(text, self.views.get(ctx.scope).registry, has_image=ctx.images > 0, role=ctx.role,
-                                can_snapshot=frozenset(snaps))
+                                can_snapshot=frozenset(snaps), camera_rooms=rooms)
         if dec.kind == "other":
             return None
         trace.candidates = [c.__dict__ for c in dec.candidates]
@@ -545,7 +546,8 @@ class Scheduler:
             # the caller's own images (RAM only, released when the turn ends); else, for the sources a backend serves from a camera, the snapshot
             # that `_snapshot_refs` authorised for this role and scope (each ref bound to the backend that built it). Never both.
             imgs = list(ctx.image_data) or ([snaps[src]] if src in snaps else [])
-            ans = await backend.answer(src, text, imgs)
+            ask = snapshot_question(dec.kind, src, text) if src in snaps and not ctx.image_data else text
+            ans = await backend.answer(src, ask, imgs)
             if ans.busy:                                         # queue_full / camera unusable: not a failure, try the next rung
                 trace.fallbacks.append(f"{src}:busy")
                 continue
